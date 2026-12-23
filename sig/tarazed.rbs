@@ -135,6 +135,7 @@ module Tarazed
     attr_reader modes: Hash[Integer | Symbol, bool]
     attr_reader replies: Array[String]
     attr_reader bell_count: Integer
+    attr_accessor on_clipboard: (^(String) -> untyped)?
 
     def initialize: (?Grid grid, ?command_limit: Integer, ?on_command: ^(Command) -> untyped) ?{ (String) -> void } -> void
     def commands: () -> Array[Command]

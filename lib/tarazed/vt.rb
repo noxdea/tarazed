@@ -22,6 +22,9 @@ module Tarazed
 
     attr_reader :grid, :title, :cwd, :modes, :replies, :bell_count
 
+    # Called with the text that a program copies through OSC 52. Without it, the terminal ignores such requests.
+    attr_accessor :on_clipboard
+
     def initialize(grid = Grid.new, command_limit: 1_000, on_command: nil, &reply)
       unless command_limit.is_a?(Integer) && command_limit >= 0
         raise ArgumentError, "command history limit must be a nonnegative integer"
@@ -602,8 +605,17 @@ module Tarazed
       when "8"
         _, url = payload.split(";", 2)
         grid.hyperlink = url.nil? || url.empty? ? nil : url.freeze
+      when "52" then copy(payload)
       when "133" then shell_marker(payload)
       end
+    end
+
+    # A request to read the clipboard ("?") is not Base64, so it ends here without a reply.
+    def copy(payload)
+      return unless on_clipboard && (match = /\A[cpqs0-7]*;([A-Za-z0-9+\/]+={0,2})\z/.match(payload))
+
+      text = match[1].unpack1("m").force_encoding(Encoding::UTF_8)
+      on_clipboard.call(text.freeze) if text.valid_encoding? && !text.empty?
     end
 
     def update_cwd(payload)

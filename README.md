@@ -73,6 +73,19 @@ which tells Shift+Enter from Enter and Ctrl+I from Tab. `key` then encodes such 
 in that protocol. Keys that type text are not affected. `disambiguate_keys?` tells
 whether a program has asked for it.
 
+## Clipboard
+
+Programs such as Vim, tmux, and Git tools copy text through `OSC 52`, also over
+SSH. The terminal ignores these requests until you allow them:
+
+```ruby
+terminal.on_clipboard = ->(text) { my_clipboard.write(text) }
+```
+
+Any program output can then replace the clipboard, including a file that you print,
+so make this a choice of your users. Text is valid UTF-8 of at most 12 KiB. The
+terminal never answers a request to read the clipboard.
+
 ## PTY Sessions
 
 `Tarazed::PTY` owns a child process and feeds its output into the same grid.
