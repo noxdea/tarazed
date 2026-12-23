@@ -43,7 +43,7 @@ module Tarazed
       @reader.binmode
       @writer.binmode
       @writer.sync = true
-      @vt = VT.new(grid, command_limit: command_history_limit, on_command: on_command) { |bytes| write(bytes) }
+      @vt = VT.new(grid, command_limit: command_history_limit, on_command: on_command) { |bytes| reply(bytes) }
       resize(columns: columns, rows: rows)
       @queue, @queue_bytes, @queue_limit_bytes = [], 0, queue_limit_bytes
       @queue_lock, @queue_ready = Mutex.new, ConditionVariable.new
@@ -188,6 +188,13 @@ module Tarazed
     end
 
     private
+
+    # A child can ask a question and exit before the answer is written. Its remaining output still counts.
+    def reply(bytes)
+      write(bytes)
+    rescue Errno::EIO, IOError
+      nil
+    end
 
     def start_reader
       @reader_thread = Thread.new do

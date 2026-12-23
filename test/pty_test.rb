@@ -95,6 +95,19 @@ class PTYTest < Minitest::Test
     terminal&.close
   end
 
+  def test_reply_to_an_exited_child_does_not_lose_its_output
+    skip "uses a POSIX child command" if Gem.win_platform?
+
+    terminal = Tarazed::PTY.new(command: [RbConfig.ruby, "-e", 'STDOUT.write("before\e[6nafter")'])
+    Process.waitpid(terminal.pid)
+    deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 5
+    nil while terminal.read(timeout: 0.05) && Process.clock_gettime(Process::CLOCK_MONOTONIC) < deadline
+
+    assert_includes terminal.grid.text, "beforeafter"
+  ensure
+    terminal&.close
+  end
+
   def test_command_name_excludes_string_arguments
     skip "uses a POSIX child command" if Gem.win_platform?
 
