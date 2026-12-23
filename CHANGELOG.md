@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.8 - 2026-12-24
 
 - Add the first level of the Kitty keyboard protocol, so that programs can tell Shift+Enter from Enter, Ctrl+I from Tab, and Escape from the start of a sequence. The keys return to normal when a command finishes.
 - Add `VT#on_clipboard`, which receives text that programs copy through OSC 52. It is off by default, and requests to read the clipboard get no answer.
