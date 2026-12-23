@@ -17,7 +17,8 @@ module Tarazed
     PRIVATE_MODES = [1, 6, 7, 25, 47, 1000, 1002, 1003, 1004, 1006, 1047, 1048, 1049, 2004, 2026].freeze
     CURSOR_SHAPES = [:block, :underline, :bar].freeze
     SGR_FLAGS = {bold: 1, dim: 2, italic: 3, blink: 5, inverse: 7, hidden: 8, strikethrough: 9}.freeze
-    private_constant :CURSOR_SHAPES, :SGR_FLAGS, :CSI_SEQUENCE, :COMPLETE_CSI, :UNPRINTABLE, :ANSI_MODES, :PRIVATE_MODES
+    KEYBOARD_STACK_LIMIT = 16
+    private_constant :KEYBOARD_STACK_LIMIT, :CURSOR_SHAPES, :SGR_FLAGS, :CSI_SEQUENCE, :COMPLETE_CSI, :UNPRINTABLE, :ANSI_MODES, :PRIVATE_MODES
 
     attr_reader :grid, :title, :cwd, :modes, :replies, :bell_count
 
@@ -40,6 +41,7 @@ module Tarazed
       @charsets = [:ascii, :ascii]
       @charset = 0
       @bell_count = 0
+      reset_keyboard
     end
 
     def commands = @commands.dup.freeze
@@ -144,6 +146,17 @@ module Tarazed
 
     def key(name, shift: false, alt: false, control: false)
       name = name.to_s
+      return disambiguated_key(name, shift, alt, control) if disambiguate_keys?
+
+      legacy_key(name, shift, alt, control)
+    end
+
+    # True while a program has requested unambiguous keys, as in "CSI > 1 u".
+    def disambiguate_keys? = keyboard.last == 1
+
+    private
+
+    def legacy_key(name, shift, alt, control)
       modifier = 1 + (shift ? 1 : 0) + (alt ? 2 : 0) + (control ? 4 : 0)
       arrows = {"up" => "A", "down" => "B", "right" => "C", "left" => "D", "home" => "H", "end" => "F"}
       if arrows.key?(name)
@@ -165,7 +178,40 @@ module Tarazed
       alt ? "\e#{text}" : text
     end
 
-    private
+    # The "disambiguate escape codes" level of the Kitty keyboard protocol. Keys that type text stay as they are.
+    def disambiguated_key(name, shift, alt, control)
+      modified = shift || alt || control
+      code = {"enter" => 13, "backspace" => 127, "tab" => 9, "escape" => 27}[name]
+      if code ? modified || name == "escape" : name.length == 1 && (alt || control)
+        modifier = 1 + (shift ? 1 : 0) + (alt ? 2 : 0) + (control ? 4 : 0)
+        return "\e[#{code || name.downcase.ord}#{";#{modifier}" if modified}u"
+      end
+      # The usual F3 looks like a cursor report.
+      return "\e[13#{legacy_key("f5", shift, alt, control).delete_prefix("\e[15")}" if name == "f3"
+
+      legacy_key(name, shift, alt, control).sub(/\A\eO/, "\e[")
+    end
+
+    # Each screen has its own stack, so that leaving a full-screen program restores the shell's keys.
+    def keyboard = @keyboard[grid.alternate? ? 1 : 0]
+
+    def reset_keyboard
+      @keyboard = [[0], [0]]
+    end
+
+    def push_keyboard(flags)
+      keyboard.shift if keyboard.length == KEYBOARD_STACK_LIMIT
+      keyboard.push(flags & 1)
+    end
+
+    def pop_keyboard(count)
+      keyboard.pop(count)
+      keyboard.push(0) if keyboard.empty?
+    end
+
+    def set_keyboard(flags, mode)
+      keyboard[-1] = {2 => keyboard.last | flags, 3 => keyboard.last & ~flags}.fetch(mode, flags) & 1
+    end
 
     def consume(byte)
       return consume_string(byte) if [:osc, :dcs, :string].include?(@state)
@@ -306,6 +352,7 @@ module Tarazed
         @charsets = [:ascii, :ascii]
         @charset = 0
         @saved_charsets = nil
+        reset_keyboard
       end
     end
 
@@ -383,6 +430,10 @@ module Tarazed
       when "?h", "?l" then values.each { |mode| set_private_mode(mode, final == "h") }
       when "?n" then emit("\e[?#{cursor_report}R") if values.first == 6
       when ">c" then emit("\e[>0;1;0c") if values == [0]
+      when "?u" then emit("\e[?#{keyboard.last}u")
+      when ">u" then push_keyboard(values.first)
+      when "<u" then pop_keyboard([values.first, 1].max)
+      when "=u" then set_keyboard(values.first, values[1].to_i)
       end
     end
 
@@ -427,6 +478,8 @@ module Tarazed
     end
 
     def mode_state(mode, supported)
+      # Text always advances by grapheme cluster, which mode 2027 asks for.
+      return 3 if mode == 2027
       return 0 unless supported.include?(mode)
 
       modes[mode] ? 1 : 2
@@ -592,6 +645,7 @@ module Tarazed
       @pending_command[:input] = command_input(@pending_command[:input_start])
       @pending_command[:output_start] = grid.history_row
       @pending_command[:started_at] = Time.now.freeze
+      @pending_command[:keyboard] = @keyboard.map(&:dup)
       @pending_command[:cwd] = cwd&.dup&.freeze
     end
 
@@ -603,6 +657,8 @@ module Tarazed
       return if status > 0xffffffff
 
       pending = @pending_command
+      # A program that crashed cannot restore the keys it changed, and the shell would not understand them.
+      @keyboard = pending[:keyboard]
       finished_at = Time.now.freeze
       output_range = pending[:output_start] && (pending[:output_start]..grid.history_row).freeze
       command = Command.new(id: pending[:id], prompt_row: pending[:prompt_row], input: (pending[:input] || "").freeze,

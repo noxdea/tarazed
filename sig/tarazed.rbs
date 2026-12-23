@@ -142,6 +142,7 @@ module Tarazed
     def feed: (String bytes) -> self
     def paste: (String text) -> String
     def synchronized?: () -> bool
+    def disambiguate_keys?: () -> bool
     def focus: (active: bool) -> String
     def mouse: (button: Symbol | Integer | nil, column: Integer, row: Integer, ?action: mouse_action,
       ?shift: bool, ?alt: bool, ?control: bool) -> String

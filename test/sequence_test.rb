@@ -52,8 +52,8 @@ class SequenceTest < Minitest::Test
   end
 
   def test_mode_queries_distinguish_supported_modes
-    @vt.feed("\e[?2026$p\e[?2026h\e[?2026$p\e[?9999h\e[?9999$p\e[4$p")
-    assert_equal ["\e[?2026;2$y", "\e[?2026;1$y", "\e[?9999;0$y", "\e[4;2$y"], @vt.replies
+    @vt.feed("\e[?2026$p\e[?2026h\e[?2026$p\e[?9999h\e[?9999$p\e[4$p\e[?2027$p")
+    assert_equal ["\e[?2026;2$y", "\e[?2026;1$y", "\e[?9999;0$y", "\e[4;2$y", "\e[?2027;3$y"], @vt.replies
   end
 
   def test_cursor_report_is_relative_to_the_origin

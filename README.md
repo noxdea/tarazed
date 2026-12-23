@@ -64,6 +64,15 @@ calls `screen.clear_damage`. Cells are frozen and shared. `cursor_shape`
 (`:block`, `:underline`, or `:bar`) and `cursor_blink` hold the cursor style a
 program asked for, and are `nil` until it asks.
 
+## Keys
+
+`terminal.key("enter", shift: true)` returns the bytes for a key press. Programs
+can turn on the first level of the
+[Kitty keyboard protocol](https://sw.kovidgoyal.net/kitty/keyboard-protocol/),
+which tells Shift+Enter from Enter and Ctrl+I from Tab. `key` then encodes such keys
+in that protocol. Keys that type text are not affected. `disambiguate_keys?` tells
+whether a program has asked for it.
+
 ## PTY Sessions
 
 `Tarazed::PTY` owns a child process and feeds its output into the same grid.

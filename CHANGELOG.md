@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add the first level of the Kitty keyboard protocol, so that programs can tell Shift+Enter from Enter, Ctrl+I from Tab, and Escape from the start of a sequence. The keys return to normal when a command finishes.
+- Report grapheme clustering (mode 2027) as always on.
 - Track the cursor style that programs request (`DECSCUSR`) as `Grid#cursor_shape` and `Grid#cursor_blink`.
 - Report the current rendition and cursor style through `DECRQSS`, which editors use to detect true color and styled underlines, and encode `:wheel_left` and `:wheel_right` mouse buttons.
 - Security: Stop echoing program output in terminal replies. Printing a crafted file could type a command into the shell through the title report (`CSI 21 t`) or a rejected status request (`DECRQSS`).
