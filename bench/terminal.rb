@@ -17,7 +17,14 @@ iterations.times { grid.lines }
 elapsed_lines = Process.clock_gettime(Process::CLOCK_MONOTONIC) - started
 line_extraction_ms = elapsed_lines.fdiv(iterations) * 1_000
 
+log = Array.new(20_000) { |index| "\e[32mok\e[0m test #{index} finished with ordinary output" }.join("\r\n").b
+terminal = Tarazed::VT.new(Tarazed::Grid.new)
+started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+terminal.feed(log)
+log_megabytes_per_second = log.bytesize.fdiv(1024 * 1024).fdiv(Process.clock_gettime(Process::CLOCK_MONOTONIC) - started)
+
 puts format("terminal feed: %.1f MB/s", megabytes_per_second)
+puts format("scrolling colored log: %.1f MB/s", log_megabytes_per_second)
 puts format("80x24 line extraction: %.3f ms", line_extraction_ms)
 
 if ENV["BUDGET"] == "1"
