@@ -8,6 +8,11 @@ module Tarazed
       "l" => "┌", "m" => "└", "n" => "┼", "o" => "⎺", "p" => "⎻", "q" => "─", "r" => "⎼", "s" => "⎽",
       "t" => "├", "u" => "┤", "v" => "┴", "w" => "┬", "x" => "│", "y" => "≤", "z" => "≥", "{" => "π",
       "|" => "≠", "}" => "£", "~" => "·"}.freeze
+    CSI_SEQUENCE = /\A([<-?]?)([0-9:;]*)([ -\/]*)\z/n
+    # DECRQM answers "not recognized" for everything else, which makes programs skip the feature.
+    ANSI_MODES = [4, 20].freeze
+    PRIVATE_MODES = [1, 6, 7, 25, 47, 1000, 1002, 1003, 1004, 1006, 1047, 1048, 1049, 2004, 2026].freeze
+    private_constant :CSI_SEQUENCE, :ANSI_MODES, :PRIVATE_MODES
 
     attr_reader :grid, :title, :cwd, :modes, :replies, :bell_count
 
@@ -189,20 +194,21 @@ module Tarazed
         when "]" then start_sequence(:osc)
         when "P" then start_sequence(:dcs)
         when "_", "^", "X" then start_sequence(:string)
-        when "(" then @charset_target = 0; @state = :charset
-        when ")" then @charset_target = 1; @state = :charset
-        when "#", "%" then @state = :escape_intermediate; @sequence << byte
+        when " ".."/" then @state = :escape_intermediate; @sequence << byte
         else
           escape(byte.chr)
           @state = :ground
         end
       when :escape_intermediate
-        if @sequence == "#" && byte == "8".ord
-          grid.cells.each { |row| row.each { |cell| cell.text = "E"; cell.width = 1 } }
+        if byte < 0x30
+          @sequence << byte if @sequence.bytesize < 16
+          return
         end
-        @state = :ground
-      when :charset
-        @charsets[@charset_target] = byte == "0".ord ? :graphics : :ascii
+        case @sequence
+        when "#" then grid.cells.each { |row| row.each { |cell| cell.text = "E"; cell.width = 1 } } if byte == "8".ord
+        when /\A[()]/n
+          @charsets[@sequence.start_with?("(") ? 0 : 1] = @sequence.bytesize == 1 && byte == 0x30 ? :graphics : :ascii
+        end
         @state = :ground
       when :csi
         if byte.between?(0x40, 0x7e)
@@ -226,6 +232,13 @@ module Tarazed
     end
 
     def consume_string(byte)
+      if @string_escape && byte != 0x5c
+        # Only ESC \ ends a string. Any other escape abandons it and starts a new sequence.
+        @string_escape = false
+        @state = :escape
+        @sequence = +"".b
+        return consume(byte)
+      end
       if @string_utf8_remaining.positive? && byte.between?(0x80, 0xbf)
         @string_utf8_remaining -= 1
         append_string(byte)
@@ -251,9 +264,7 @@ module Tarazed
         @state = :ground
       elsif byte == 0x1b
         @string_escape = true
-      else
-        @sequence << 0x1b if @string_escape && !@string_overflow
-        @string_escape = false
+      elsif byte >= 0x20 || @state != :osc
         append_string(byte)
       end
     end
@@ -299,10 +310,15 @@ module Tarazed
     end
 
     def csi(final, sequence)
-      prefix = sequence[/\A[?<=>]/]
-      parameters = sequence.sub(/\A[?<=>]/, "").sub(/[\x20-\x2f]+\z/, "")
+      match = CSI_SEQUENCE.match(sequence)
+      return unless match
+
+      prefix, parameters, intermediates = match.captures
       values = parameters.split(";", -1).map { |value| value.empty? ? 0 : value.to_i.clamp(0, 1_000_000) }
       values = [0] if values.empty?
+      return csi_intermediate(final, prefix, intermediates, values) unless intermediates.empty?
+      return csi_private(final, prefix, values) unless prefix.empty?
+
       amount = values.first.zero? ? 1 : values.first
       case final
       when "A" then grid.move(y: grid.cursor_y - amount)
@@ -325,56 +341,83 @@ module Tarazed
       when "X" then grid.erase_characters(amount)
       when "S" then grid.scroll_up(amount)
       when "T" then grid.scroll_down(amount) unless values.length > 1
-      when "r" then grid.margins(amount, values[1].to_i.zero? ? grid.rows : values[1]) unless prefix
+      when "r" then grid.margins(amount, values[1].to_i.zero? ? grid.rows : values[1])
       when "s" then grid.save_cursor
       when "u" then grid.restore_cursor
       when "g" then grid.tab_clear(all: values.first == 3)
-      when "m" then sgr(parameters) unless prefix
-      when "h", "l" then values.each { |mode| set_mode(mode, final == "h", prefix == "?") }
+      when "m" then sgr(parameters)
+      when "h", "l" then values.each { |mode| set_ansi_mode(mode, final == "h") }
       when "b"
         [amount, grid.columns * grid.rows].min.times { grid.put(@last_printed) } if @last_printed
       when "n"
         emit("\e[0n") if values.first == 5
-        emit("\e[#{prefix == '?' ? '?' : ''}#{grid.cursor_y + 1};#{grid.cursor_x + 1}R") if values.first == 6
+        emit("\e[#{cursor_report}R") if values.first == 6
       when "c"
-        emit(prefix == ">" ? "\e[>0;1;0c" : "\e[?1;2c")
+        emit("\e[?1;2c") if values == [0]
       when "t"
         emit("\e[8;#{grid.rows};#{grid.columns}t") if values.first == 18
         # The title comes from program output. Echoing it would let a printed file type into the shell.
         emit("\e]l\e\\") if values.first == 21
-      when "p"
-        if sequence.end_with?("!")
-          grid.attributes = {}.freeze
-          grid.foreground = grid.background = nil
-          grid.insert_mode = grid.origin_mode = false
-          grid.autowrap = grid.cursor_visible = true
-          grid.margins
-        elsif sequence.end_with?("$")
-          state = modes.key?(values.first) ? modes[values.first] ? 1 : 2 : 0
-          emit("\e[?#{values.first};#{state}$y")
-        end
       end
     end
 
-    def set_mode(mode, enabled, private_mode)
+    def csi_private(final, prefix, values)
+      case prefix + final
+      when "?J" then grid.erase_display(values.first)
+      when "?K" then grid.erase_line(values.first)
+      when "?h", "?l" then values.each { |mode| set_private_mode(mode, final == "h") }
+      when "?n" then emit("\e[?#{cursor_report}R") if values.first == 6
+      when ">c" then emit("\e[>0;1;0c") if values == [0]
+      end
+    end
+
+    def csi_intermediate(final, prefix, intermediates, values)
+      case prefix + intermediates + final
+      when "!p" then soft_reset
+      when "$p" then emit("\e[#{values.first};#{mode_state(values.first, ANSI_MODES)}$y")
+      when "?$p" then emit("\e[?#{values.first};#{mode_state(values.first, PRIVATE_MODES)}$y")
+      end
+    end
+
+    def mode_state(mode, supported)
+      return 0 unless supported.include?(mode)
+
+      modes[mode] ? 1 : 2
+    end
+
+    def cursor_report
+      "#{grid.cursor_y + 1 - (grid.origin_mode ? grid.scroll_top : 0)};#{grid.cursor_x + 1}"
+    end
+
+    def soft_reset
+      grid.soft_reset
+      @modes = @modes.merge(1 => false, 4 => false, 7 => true, 25 => true, :keypad => false)
+      @charsets = [:ascii, :ascii]
+      @charset = 0
+    end
+
+    def set_ansi_mode(mode, enabled)
+      return unless ANSI_MODES.include?(mode)
+
       @modes[mode] = enabled
-      if private_mode
-        case mode
-        when 6 then grid.origin_mode = enabled; grid.position(1, 1)
-        when 7 then grid.autowrap = enabled
-        when 25 then grid.cursor_visible = enabled
-        when 47, 1047 then grid.alternate(enabled, save: false)
-        when 1048 then enabled ? grid.save_cursor : grid.restore_cursor
-        when 1049 then grid.alternate(enabled)
-        when 1000, 1002, 1003
-          [1000, 1002, 1003].each { |other| @modes[other] = false unless other == mode } if enabled
-        when 1004
-          # Focus reporting is emitted by #focus when the host window changes.
-        when 2026
-          grid.synchronized = enabled
-        end
-      elsif mode == 4
-        grid.insert_mode = enabled
+      grid.insert_mode = enabled if mode == 4
+    end
+
+    def set_private_mode(mode, enabled)
+      @modes[mode] = enabled unless ANSI_MODES.include?(mode)
+      case mode
+      when 6 then grid.origin_mode = enabled; grid.position(1, 1)
+      when 7 then grid.autowrap = enabled
+      when 25 then grid.cursor_visible = enabled
+      when 47, 1047 then grid.alternate(enabled, save: false)
+      when 1048 then enabled ? grid.save_cursor : grid.restore_cursor
+      when 1049 then grid.alternate(enabled)
+      when 1000, 1002, 1003
+        [1000, 1002, 1003].each { |other| @modes[other] = false unless other == mode } if enabled
+      when 1004
+        # Focus reporting is emitted by #focus when the host window changes.
+      when 2026
+        grid.synchronized = enabled
       end
     end
 
@@ -390,7 +433,9 @@ module Tarazed
         when 1 then attributes[:bold] = true
         when 2 then attributes[:dim] = true
         when 3 then attributes[:italic] = true
-        when 4 then attributes[:underline] = parts[1] ? parts[1].to_i : 1
+        when 4
+          style = parts[1] ? parts[1].to_i : 1
+          style.zero? ? attributes.delete(:underline) : attributes[:underline] = style
         when 5, 6 then attributes[:blink] = true
         when 7 then attributes[:inverse] = true
         when 8 then attributes[:hidden] = true
@@ -434,9 +479,9 @@ module Tarazed
       else
         kind = groups[index + 1]&.to_i
         count = kind == 5 ? 1 : kind == 2 ? 3 : 0
-        if count.positive? && index + 1 + count < groups.length
+        if count.positive?
           consumed = count + 1
-          count == 1 ? groups[index + 2].to_i : groups[index + 2, count].map(&:to_i)
+          index + consumed >= groups.length ? nil : count == 1 ? groups[index + 2].to_i : groups[index + 2, count].map(&:to_i)
         end
       end
       color = color.map { |part| part.clamp(0, 255) }.freeze if color.is_a?(Array)
@@ -478,7 +523,8 @@ module Tarazed
     end
 
     def shell_marker(payload)
-      case payload
+      # Semantic prompt markers may carry options, as in "A;click_events=1".
+      case payload.sub(/\A([ABC]);.*\z/m, '\1')
       when "A"
         @pending_command = {id: @next_command_id, prompt_row: grid.history_row}
         @next_command_id += 1

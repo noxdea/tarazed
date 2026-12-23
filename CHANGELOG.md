@@ -4,6 +4,11 @@
 
 - Security: Stop echoing program output in terminal replies. Printing a crafted file could type a command into the shell through the title report (`CSI 21 t`) or a rejected status request (`DECRQSS`).
 - Security: Keep pasted text from reassembling the bracketed-paste end marker.
+- Stop private and intermediate control sequences from acting as the plain sequence with the same final byte. Keyboard-protocol, graphics, and cursor-style probes no longer move the cursor or scroll the screen.
+- Consume every ISO 2022 designation, end unterminated strings at the next escape, and drop control characters from OSC strings.
+- Answer mode queries for supported modes that are off with "reset" instead of "not recognized", report the cursor relative to the origin in origin mode, and ignore device-attribute replies.
+- Keep the cursor position on soft reset (`DECSTR`), keep ANSI and private modes apart, and clear the underline on `SGR 4:0`.
+- Accept options on OSC 133 `A`, `B`, and `C` markers.
 
 ## 0.2.7 - 2026-09-21
 

@@ -34,6 +34,17 @@ module Tarazed
       save_cursor
     end
 
+    # DECSTR restores the defaults without erasing the screen or moving the cursor.
+    def soft_reset
+      @foreground = @background = @hyperlink = nil
+      @attributes = {}.freeze
+      @autowrap = @cursor_visible = true
+      @insert_mode = @origin_mode = false
+      @scroll_top, @scroll_bottom = 0, rows - 1
+      @saved = [0, 0, nil, nil, attributes, nil, false, false]
+      mark_damage(cursor_y)
+    end
+
     # Return the inclusive range of rows changed since the last clear.
     # A renderer can rebuild only this range and then call #clear_damage.
     def damage
