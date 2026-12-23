@@ -15,7 +15,7 @@ module Tarazed
 
     attr_reader :columns, :rows, :cells, :scrollback, :cursor_x, :cursor_y, :scroll_top, :scroll_bottom,
       :synchronized, :foreground, :background, :attributes, :hyperlink
-    attr_accessor :autowrap, :insert_mode, :origin_mode, :cursor_visible
+    attr_accessor :autowrap, :insert_mode, :origin_mode, :cursor_visible, :cursor_shape, :cursor_blink
 
     def initialize(columns: 80, rows: 24, scrollback: 10_000)
       validate_dimensions(columns, rows)
@@ -50,6 +50,7 @@ module Tarazed
       self.attributes = HOME[4]
       @autowrap = @cursor_visible = true
       @insert_mode = @origin_mode = false
+      @cursor_shape = @cursor_blink = nil
       @cursor_x = @cursor_y = 0
       @wrap_pending = false
       @alternate = nil
@@ -68,6 +69,7 @@ module Tarazed
       self.attributes = HOME[4]
       @autowrap = @cursor_visible = true
       @insert_mode = @origin_mode = false
+      @cursor_shape = @cursor_blink = nil
       @scroll_top, @scroll_bottom = 0, rows - 1
       @saved = HOME
       mark_damage(cursor_y)

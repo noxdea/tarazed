@@ -15,7 +15,9 @@ module Tarazed
     # DECRQM answers "not recognized" for everything else, which makes programs skip the feature.
     ANSI_MODES = [4, 20].freeze
     PRIVATE_MODES = [1, 6, 7, 25, 47, 1000, 1002, 1003, 1004, 1006, 1047, 1048, 1049, 2004, 2026].freeze
-    private_constant :CSI_SEQUENCE, :COMPLETE_CSI, :UNPRINTABLE, :ANSI_MODES, :PRIVATE_MODES
+    CURSOR_SHAPES = [:block, :underline, :bar].freeze
+    SGR_FLAGS = {bold: 1, dim: 2, italic: 3, blink: 5, inverse: 7, hidden: 8, strikethrough: 9}.freeze
+    private_constant :CURSOR_SHAPES, :SGR_FLAGS, :CSI_SEQUENCE, :COMPLETE_CSI, :UNPRINTABLE, :ANSI_MODES, :PRIVATE_MODES
 
     attr_reader :grid, :title, :cwd, :modes, :replies, :bell_count
 
@@ -120,6 +122,8 @@ module Tarazed
       when :right, 2 then 2
       when :wheel_up then 64
       when :wheel_down then 65
+      when :wheel_left then 66
+      when :wheel_right then 67
       else 3
       end
       code |= 32 if action == :move
@@ -385,8 +389,40 @@ module Tarazed
     def csi_intermediate(final, prefix, intermediates, values)
       case prefix + intermediates + final
       when "!p" then soft_reset
+      when " q" then set_cursor_style(values.first)
       when "$p" then emit("\e[#{values.first};#{mode_state(values.first, ANSI_MODES)}$y")
       when "?$p" then emit("\e[?#{values.first};#{mode_state(values.first, PRIVATE_MODES)}$y")
+      end
+    end
+
+    # DECSCUSR numbers the shapes in blinking and steady pairs. Zero returns to the application's own style.
+    def set_cursor_style(style)
+      return unless style <= 6
+
+      grid.cursor_shape = style.zero? ? nil : CURSOR_SHAPES[(style - 1) / 2]
+      grid.cursor_blink = style.zero? ? nil : style.odd?
+    end
+
+    def cursor_style_report
+      return "0 q" unless grid.cursor_shape
+
+      "#{CURSOR_SHAPES.index(grid.cursor_shape) * 2 + (grid.cursor_blink ? 1 : 2)} q"
+    end
+
+    def sgr_report
+      attributes = grid.attributes
+      underline = attributes[:underline]
+      codes = ["0"] + SGR_FLAGS.filter_map { |name, code| code.to_s if attributes[name] }
+      codes << (underline == 1 ? "4" : "4:#{underline}") if underline
+      codes << color_report(grid.foreground, 38) << color_report(grid.background, 48)
+      codes << color_report(attributes[:underline_color], 58)
+      "#{codes.compact.join(";")}m"
+    end
+
+    def color_report(color, code)
+      case color
+      when Array then "#{code}:2::#{color.join(":")}"
+      when Integer then "#{code}:5:#{color}"
       end
     end
 
@@ -602,7 +638,11 @@ module Tarazed
       return unless sequence.start_with?("$q")
 
       request = sequence.delete_prefix("$q")
-      answer = {"m" => "0m", "r" => "#{grid.scroll_top + 1};#{grid.scroll_bottom + 1}r"}[request]
+      answer = case request
+      when "m" then sgr_report
+      when "r" then "#{grid.scroll_top + 1};#{grid.scroll_bottom + 1}r"
+      when " q" then cursor_style_report
+      end
       emit("\eP#{answer ? 1 : 0}$r#{answer}\e\\")
     end
 

@@ -52,6 +52,7 @@ module Tarazed
     def each: () -> Enumerator[Array[Cell], Array[Array[Cell]]]
             | () { (Array[Cell]) -> void } -> Array[Array[Cell]]
     def push: (Array[Cell] cells) -> Array[Array[Cell]]?
+    def search: (String | Regexp query, ?regex: bool, ?normalize: bool, ?rows: Array[Array[Cell]]) -> Array[{index: Integer, text: String, range: Range[Integer]}]
     def advance: (Integer count) -> Integer
   end
 
@@ -72,20 +73,32 @@ module Tarazed
     attr_accessor insert_mode: bool
     attr_accessor origin_mode: bool
     attr_accessor cursor_visible: bool
+    attr_accessor cursor_shape: (:block | :underline | :bar)?
+    attr_accessor cursor_blink: bool?
 
     def initialize: (?columns: Integer, ?rows: Integer, ?scrollback: Integer) -> void
     def reset: () -> void
+    def soft_reset: () -> void
+    def alignment_test: () -> void
     def []: (Integer row, ?nil column) -> Array[Cell]?
           | (Integer row, Integer column) -> Cell?
     def alternate?: () -> bool
     def lines: () -> Array[String]
     def text: () -> String
+    def damage: () -> Range[Integer]?
+    def damage_rows: () -> Array[Integer]
+    def clear_damage: () -> self
+    def mark_damage: (Integer row) -> self
+    def mark_all_damage: () -> self
+    def synchronized?: () -> bool
+    def search: (String | Regexp query, ?regex: bool, ?history: bool, ?normalize: bool) -> Array[{index: Integer, text: String, range: Range[Integer]}]
     def history_row: () -> Integer
     def wrap_pending?: () -> bool
     def put: (String char) -> void
     def put_ascii: (String text) -> void
     def self.width: (String char) -> Integer
     def move: (?x: Integer, ?y: Integer, ?relative: bool) -> void
+    def move_vertical: (Integer count, ?x: Integer) -> void
     def position: (Integer row, Integer column) -> void
     def carriage_return: () -> void
     def backspace: () -> void
@@ -128,6 +141,8 @@ module Tarazed
     def clear_commands: () -> self
     def feed: (String bytes) -> self
     def paste: (String text) -> String
+    def synchronized?: () -> bool
+    def focus: (active: bool) -> String
     def mouse: (button: Symbol | Integer | nil, column: Integer, row: Integer, ?action: mouse_action,
       ?shift: bool, ?alt: bool, ?control: bool) -> String
     def key: (String | Symbol name, ?shift: bool, ?alt: bool, ?control: bool) -> String

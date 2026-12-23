@@ -59,6 +59,11 @@ terminal.feed("\e[32mready\e[0m\r\n")
 puts screen.text
 ```
 
+A renderer reads `screen.cells`, redraws the rows in `screen.damage_rows`, and
+calls `screen.clear_damage`. Cells are frozen and shared. `cursor_shape`
+(`:block`, `:underline`, or `:bar`) and `cursor_blink` hold the cursor style a
+program asked for, and are `nil` until it asks.
+
 ## PTY Sessions
 
 `Tarazed::PTY` owns a child process and feeds its output into the same grid.

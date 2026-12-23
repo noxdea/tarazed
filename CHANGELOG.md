@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Track the cursor style that programs request (`DECSCUSR`) as `Grid#cursor_shape` and `Grid#cursor_blink`.
+- Report the current rendition and cursor style through `DECRQSS`, which editors use to detect true color and styled underlines, and encode `:wheel_left` and `:wheel_right` mouse buttons.
 - Security: Stop echoing program output in terminal replies. Printing a crafted file could type a command into the shell through the title report (`CSI 21 t`) or a rejected status request (`DECRQSS`).
 - Security: Keep pasted text from reassembling the bracketed-paste end marker.
 - Stop private and intermediate control sequences from acting as the plain sequence with the same final byte. Keyboard-protocol, graphics, and cursor-style probes no longer move the cursor or scroll the screen.

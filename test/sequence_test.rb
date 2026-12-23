@@ -76,6 +76,37 @@ class SequenceTest < Minitest::Test
     assert_nil @grid[0, 3].background
   end
 
+  def test_cursor_style_is_tracked_reported_and_reset
+    assert_nil @grid.cursor_shape
+    {1 => [:block, true], 2 => [:block, false], 3 => [:underline, true], 4 => [:underline, false],
+     5 => [:bar, true], 6 => [:bar, false], 0 => [nil, nil]}.each do |style, expected|
+      @vt.feed("\e[#{style} q\eP$q q\e\\")
+      assert_equal expected, [@grid.cursor_shape, @grid.cursor_blink]
+      assert_equal "\eP1$r#{style} q\e\\", @vt.replies.last
+    end
+    @vt.feed("\e[5 q\e[99 q")
+    assert_equal :bar, @grid.cursor_shape
+    ["\e[!p", "\ec"].each do |reset|
+      @vt.feed("\e[5 q#{reset}")
+      assert_nil @grid.cursor_shape
+    end
+  end
+
+  # Editors set a color and read it back to learn whether the terminal supports it.
+  def test_status_request_reports_the_current_rendition
+    @vt.feed("\e[1;4:3;38;5;9;48;2;1;2;3;58;5;4m\eP$qm\e\\")
+    assert_equal "\eP1$r0;1;4:3;38:5:9;48:2::1:2:3;58:5:4m\e\\", @vt.replies.last
+    @vt.feed("\e[m#{@vt.replies.last[/\d.*m/].then { |style| "\e[#{style.delete_prefix("1$r")}" }}x")
+    assert_equal [9, [1, 2, 3]], [@grid[0, 0].foreground, @grid[0, 0].background]
+    assert_equal({bold: true, underline: 3, underline_color: 4}, @grid[0, 0].attributes)
+  end
+
+  def test_horizontal_wheel_events_are_not_releases
+    @vt.feed("\e[?1000h\e[?1006h")
+    assert_equal ["\e[<66;1;1M", "\e[<67;1;1M"],
+      %i[wheel_left wheel_right].map { |button| @vt.mouse(button: button, column: 0, row: 0) }
+  end
+
   def test_command_markers_accept_options
     @vt.feed("\e]133;A;click_events=1\a$ \e]133;B\als\e]133;C;cmdline_url=ls\a\r\n\e]133;D;0\a")
     assert_equal ["ls"], @vt.commands.map(&:input)
