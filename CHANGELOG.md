@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Security: Stop echoing program output in terminal replies. Printing a crafted file could type a command into the shell through the title report (`CSI 21 t`) or a rejected status request (`DECRQSS`).
+- Security: Keep pasted text from reassembling the bracketed-paste end marker.
+
 ## 0.2.7 - 2026-09-21
 
 - Fix trusted RubyGems publishing for the terminal core.

@@ -89,7 +89,11 @@ module Tarazed
     end
 
     def paste(text)
-      modes[2004] ? "\e[200~#{text.gsub("\e[201~", "")}\e[201~" : text
+      return text unless modes[2004]
+
+      # Removing a marker can join the bytes around it into another one, so the second pass disarms what is left.
+      text = text.gsub("\e[201~", "").b.gsub(/(?<!\e)\e++(?=\[201~)/n, "").force_encoding(text.encoding)
+      "\e[200~#{text}\e[201~"
     end
 
     def synchronized? = !!modes[2026]
@@ -336,7 +340,8 @@ module Tarazed
         emit(prefix == ">" ? "\e[>0;1;0c" : "\e[?1;2c")
       when "t"
         emit("\e[8;#{grid.rows};#{grid.columns}t") if values.first == 18
-        emit("\e]l#{title}\e\\") if values.first == 21
+        # The title comes from program output. Echoing it would let a printed file type into the shell.
+        emit("\e]l\e\\") if values.first == 21
       when "p"
         if sequence.end_with?("!")
           grid.attributes = {}.freeze
@@ -540,7 +545,7 @@ module Tarazed
 
       request = sequence.delete_prefix("$q")
       answer = {"m" => "0m", "r" => "#{grid.scroll_top + 1};#{grid.scroll_bottom + 1}r"}[request]
-      emit("\eP#{answer ? 1 : 0}$r#{answer || request}\e\\")
+      emit("\eP#{answer ? 1 : 0}$r#{answer}\e\\")
     end
 
     def emit(bytes)
