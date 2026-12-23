@@ -9,10 +9,13 @@ module Tarazed
       "t" => "├", "u" => "┤", "v" => "┴", "w" => "┬", "x" => "│", "y" => "≤", "z" => "≥", "{" => "π",
       "|" => "≠", "}" => "£", "~" => "·"}.freeze
     CSI_SEQUENCE = /\A([<-?]?)([0-9:;]*)([ -\/]*)\z/n
+    # Onigmo scans this about ten times faster than the equivalent negated class.
+    UNPRINTABLE = /[\x00-\x1f\x7f-\xff]/n
+    COMPLETE_CSI = /\G\e\[([<-?]?)([0-9:;]{0,64})([ -\/]{0,2})([@-~])/n
     # DECRQM answers "not recognized" for everything else, which makes programs skip the feature.
     ANSI_MODES = [4, 20].freeze
     PRIVATE_MODES = [1, 6, 7, 25, 47, 1000, 1002, 1003, 1004, 1006, 1047, 1048, 1049, 2004, 2026].freeze
-    private_constant :CSI_SEQUENCE, :ANSI_MODES, :PRIVATE_MODES
+    private_constant :CSI_SEQUENCE, :COMPLETE_CSI, :UNPRINTABLE, :ANSI_MODES, :PRIVATE_MODES
 
     attr_reader :grid, :title, :cwd, :modes, :replies, :bell_count
 
@@ -47,22 +50,19 @@ module Tarazed
     # The parser retains incomplete UTF-8 and control sequences between reads.
     def feed(bytes)
       @input << bytes.b
-      if !@input.empty? && @state == :ground && @charsets[@charset] == :ascii && @input.ascii_only? &&
-          !@input.match?(/[\x00-\x1f\x7f]/)
-        grid.put_ascii(@input)
-        @last_printed = @input.getbyte(-1).chr
-        @input.clear
-        return self
-      end
       index = 0
       while index < @input.bytesize
         byte = @input.getbyte(index)
         if @state == :ground && @charsets[@charset] == :ascii && byte.between?(0x20, 0x7e)
-          finish = index + 1
-          finish += 1 while finish < @input.bytesize && @input.getbyte(finish).between?(0x20, 0x7e)
+          finish = @input.index(UNPRINTABLE, index) || @input.bytesize
           grid.put_ascii(@input.byteslice(index...finish))
           @last_printed = @input.getbyte(finish - 1).chr
           index = finish
+          next
+        end
+        if @state == :ground && byte == 0x1b && (match = COMPLETE_CSI.match(@input, index))
+          csi(match[4], match[1], match[2], match[3])
+          index += match[0].bytesize
           next
         end
         if @state == :ground && byte >= 0xa0
@@ -212,7 +212,8 @@ module Tarazed
         @state = :ground
       when :csi
         if byte.between?(0x40, 0x7e)
-          csi(byte.chr, @sequence)
+          match = CSI_SEQUENCE.match(@sequence)
+          csi(byte.chr, *match.captures) if match
           @state = :ground
         elsif @sequence.bytesize < 1024 && byte.between?(0x20, 0x3f)
           @sequence << byte
@@ -321,11 +322,9 @@ module Tarazed
       @last_printed = char
     end
 
-    def csi(final, sequence)
-      match = CSI_SEQUENCE.match(sequence)
-      return unless match
+    def csi(final, prefix, parameters, intermediates)
+      return sgr(parameters) if final == "m" && prefix.empty? && intermediates.empty?
 
-      prefix, parameters, intermediates = match.captures
       values = parameters.split(";", -1).map { |value| value.empty? ? 0 : value.to_i.clamp(0, 1_000_000) }
       values = [0] if values.empty?
       return csi_intermediate(final, prefix, intermediates, values) unless intermediates.empty?
@@ -358,7 +357,6 @@ module Tarazed
       when "s" then save_cursor
       when "u" then restore_cursor
       when "g" then grid.tab_clear(all: values.first == 3)
-      when "m" then sgr(parameters)
       when "h", "l" then values.each { |mode| set_ansi_mode(mode, final == "h") }
       when "b"
         [amount, grid.columns * grid.rows].min.times { grid.put(@last_printed) } if @last_printed

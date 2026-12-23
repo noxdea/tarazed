@@ -8,23 +8,46 @@ module Tarazed
     # Longer than any emoji sequence. Without a bound, a run of combining marks costs quadratic time.
     MAX_CELL_BYTES = 256
     HOME = [0, 0, nil, nil, {}.freeze, nil, false, false].freeze
-    private_constant :MAX_CELL_BYTES, :HOME
+    DEFAULT_CELL = Cell.new(text: " ", width: 1, attributes: HOME[4]).freeze
+    CACHE_LIMIT = 4_096
+    PEN_LIMIT = 256
+    private_constant :MAX_CELL_BYTES, :HOME, :DEFAULT_CELL, :CACHE_LIMIT, :PEN_LIMIT
 
     attr_reader :columns, :rows, :cells, :scrollback, :cursor_x, :cursor_y, :scroll_top, :scroll_bottom,
-      :synchronized
-    attr_accessor :foreground, :background, :attributes, :hyperlink, :autowrap, :insert_mode, :origin_mode,
-      :cursor_visible
+      :synchronized, :foreground, :background, :attributes, :hyperlink
+    attr_accessor :autowrap, :insert_mode, :origin_mode, :cursor_visible
 
     def initialize(columns: 80, rows: 24, scrollback: 10_000)
       validate_dimensions(columns, rows)
       @columns, @rows = columns, rows
       @scrollback = Scrollback.new(scrollback)
+      @pens, @widths, @clusters = {}, {}, {}
       reset
     end
 
+    def foreground=(value)
+      @foreground = value
+      @pen = @blank = nil
+    end
+
+    def background=(value)
+      @background = value
+      @pen = @blank = nil
+    end
+
+    def attributes=(value)
+      @attributes = value.frozen? ? value : value.dup.freeze
+      @pen = nil
+    end
+
+    def hyperlink=(value)
+      @hyperlink = value
+      @pen = nil
+    end
+
     def reset
-      @foreground = @background = @hyperlink = nil
-      @attributes = {}.freeze
+      self.foreground = self.background = self.hyperlink = nil
+      self.attributes = HOME[4]
       @autowrap = @cursor_visible = true
       @insert_mode = @origin_mode = false
       @cursor_x = @cursor_y = 0
@@ -41,8 +64,8 @@ module Tarazed
 
     # DECSTR restores the defaults without erasing the screen or moving the cursor.
     def soft_reset
-      @foreground = @background = @hyperlink = nil
-      @attributes = {}.freeze
+      self.foreground = self.background = self.hyperlink = nil
+      self.attributes = HOME[4]
       @autowrap = @cursor_visible = true
       @insert_mode = @origin_mode = false
       @scroll_top, @scroll_bottom = 0, rows - 1
@@ -61,7 +84,7 @@ module Tarazed
     def damage_rows = @damage_rows.to_a.sort.freeze
     def clear_damage = (@damage_rows.clear; self)
     def mark_damage(row) = (@damage_rows.add(row) if row.between?(0, rows - 1); self)
-    def mark_all_damage = (@damage_rows.merge(0...rows); self)
+    def mark_all_damage = (@damage_rows.merge(0...rows) if @damage_rows.length < rows; self)
     def synchronized? = @synchronized
     def synchronized=(value)
       @synchronized = !!value
@@ -76,14 +99,14 @@ module Tarazed
 
     def put(char)
       mark_damage(cursor_y)
-      width = self.class.width(char)
+      width = cached_width(char)
       previous_x = @wrap_pending ? cursor_x : cursor_x - 1
       if previous_x >= 0 && !char.ascii_only? && cells[cursor_y][previous_x].text.bytesize < MAX_CELL_BYTES
         previous_x -= 1 if cells[cursor_y][previous_x].width.zero? && previous_x.positive?
         previous = cells[cursor_y][previous_x]
         joined = previous.text + char
-        if joined.match?(/\A\X\z/)
-          width = [self.class.width(joined), columns].min
+        if (width_of_cluster = cluster_width(joined))
+          width = [width_of_cluster, columns].min
           if previous_x + width > columns && autowrap
             cells[cursor_y][previous_x] = blank
             mark_wrapped(cells[cursor_y], previous_x)
@@ -94,9 +117,9 @@ module Tarazed
           width = [width, columns - previous_x].min
           clear_wide(cursor_y, previous_x + 1) if width == 2 && previous.width < 2
           cells[cursor_y][previous_x + 1] = blank if width < previous.width
-          previous.text, previous.width = joined, width
+          cells[cursor_y][previous_x] = previous.dup.tap { |cell| cell.text, cell.width = joined.freeze, width }.freeze
           if width == 2
-            cells[cursor_y][previous_x + 1] = previous.dup.tap { |cell| cell.text = ""; cell.width = 0 }
+            cells[cursor_y][previous_x + 1] = previous.dup.tap { |cell| cell.text, cell.width = "", 0 }.freeze
           end
           @cursor_x = [previous_x + width, columns - 1].min
           @wrap_pending = previous_x + width >= columns
@@ -119,12 +142,8 @@ module Tarazed
       insert_characters(width) if insert_mode
       clear_wide(cursor_y, cursor_x)
       clear_wide(cursor_y, cursor_x + 1) if width == 2
-      cells[cursor_y][cursor_x] = Cell.new(text: char, width: width, foreground: foreground,
-        background: background, attributes: attributes, hyperlink: hyperlink)
-      if width == 2
-        cells[cursor_y][cursor_x + 1] = Cell.new(text: "", width: 0, foreground: foreground,
-          background: background, attributes: attributes, hyperlink: hyperlink)
-      end
+      cells[cursor_y][cursor_x] = styled_cell(-char, width)
+      cells[cursor_y][cursor_x + 1] = pen[0] ||= styled_cell("", 0) if width == 2
       if cursor_x + width >= columns
         @cursor_x = columns - 1
         @wrap_pending = true
@@ -133,29 +152,12 @@ module Tarazed
       end
     end
 
-    # Internal parser fast path; callers normally use VT#feed.
+    # Internal parser fast path for printable ASCII; callers normally use VT#feed.
     def put_ascii(text)
-      capacity = columns * rows
-      if text.bytesize >= capacity && scrollback.limit.zero? && pristine_default_screen?
-        complete_rows, remainder = text.bytesize.divmod(columns)
-        retained_complete_rows = remainder.zero? ? rows : rows - 1
-        start = (complete_rows - retained_complete_rows) * columns
-        visible = text.byteslice(start..).dup.force_encoding(Encoding::UTF_8)
-        @cells = visible.each_char.each_slice(columns).map do |characters|
-          row = characters.map do |char|
-            Cell.new(text: char, width: 1, foreground: nil, background: nil, attributes: @attributes, hyperlink: nil)
-          end
-          row.concat(Array.new(columns - row.length) { blank })
-        end
-        @cells.each_with_index { |row, index| mark_wrapped(row) if index < @cells.length - 1 }
-        scrollback.advance(complete_rows - retained_complete_rows)
-        @cursor_x = remainder.zero? ? columns - 1 : remainder
-        @cursor_y = rows - 1
-        @wrap_pending = remainder.zero?
-        mark_all_damage
-      else
-        text.each_byte { |byte| put(byte.chr) }
-      end
+      return text.each_char { |char| put(char) } if insert_mode
+      return replace_screen(text) if text.bytesize >= columns * rows && scrollback.limit.zero? && pristine_default_screen?
+
+      put_ascii_rows(text)
     end
 
     def self.width(char)
@@ -286,7 +288,7 @@ module Tarazed
 
     def insert_characters(count = 1)
       clear_wide(cursor_y, cursor_x) if cells[cursor_y][cursor_x].width.zero?
-      cells[cursor_y].insert(cursor_x, *Array.new([count, columns - cursor_x].min) { blank })
+      cells[cursor_y].insert(cursor_x, *Array.new([count, columns - cursor_x].min, blank))
       cells[cursor_y] = cells[cursor_y].first(columns)
       normalize_row(cells[cursor_y])
       mark_damage(cursor_y)
@@ -297,7 +299,7 @@ module Tarazed
       clear_wide(cursor_y, cursor_x)
       count = [count, columns - cursor_x].min
       cells[cursor_y].slice!(cursor_x, count)
-      cells[cursor_y].concat(Array.new(count) { blank })
+      cells[cursor_y].concat(Array.new(count, blank))
       normalize_row(cells[cursor_y])
       mark_wrapped(cells[cursor_y], nil)
       mark_damage(cursor_y)
@@ -329,7 +331,8 @@ module Tarazed
 
     def alignment_test
       @scroll_top, @scroll_bottom = 0, rows - 1
-      @cells = Array.new(rows) { blank_row.each { |cell| cell.text = "E" } }
+      filled = Cell.new(text: "E", width: 1, foreground: foreground, background: background, attributes: HOME[4]).freeze
+      @cells = Array.new(rows) { Array.new(columns, filled) }
       @cursor_x = @cursor_y = 0
       @wrap_pending = false
       mark_all_damage
@@ -343,7 +346,8 @@ module Tarazed
       return unless @saved
 
       mark_damage(cursor_y)
-      @cursor_x, @cursor_y, @foreground, @background, @attributes, @hyperlink, @origin_mode, @wrap_pending = @saved
+      @cursor_x, @cursor_y, self.foreground, self.background, self.attributes, self.hyperlink, @origin_mode,
+        @wrap_pending = @saved
       @cursor_x = cursor_x.clamp(0, columns - 1)
       @cursor_y = cursor_y.clamp(0, rows - 1)
       mark_damage(cursor_y)
@@ -385,6 +389,7 @@ module Tarazed
       @tabs = (@tabs.select { |column| column < columns } + added_tabs).uniq.sort
       @scroll_top, @scroll_bottom = 0, rows - 1
       move
+      @damage_rows.clear
       mark_all_damage
     end
 
@@ -455,8 +460,76 @@ module Tarazed
         hyperlink.nil? && attributes.empty? && cells.all? { |row| row.all? { |cell| cell.text == " " && cell.width == 1 } }
     end
 
-    def blank = Cell.new(text: " ", width: 1, foreground: foreground, background: background, attributes: {}.freeze)
-    def blank_row = Array.new(columns) { blank }
+    # Without a scrollback, only the rows that stay on screen need cells.
+    def replace_screen(text)
+      complete_rows, remainder = text.bytesize.divmod(columns)
+      skipped = complete_rows - (remainder.zero? ? rows : rows - 1)
+      scrollback.advance(skipped)
+      put_ascii_rows(text.byteslice((skipped * columns)..))
+    end
+
+    def put_ascii_rows(text)
+      glyphs = pen
+      offset = 0
+      while offset < text.bytesize
+        mark_damage(cursor_y)
+        if @wrap_pending
+          @wrap_pending = false
+          if autowrap
+            mark_wrapped(cells[cursor_y])
+            @cursor_x = 0
+            linefeed
+          end
+        end
+        count = [columns - cursor_x, text.bytesize - offset, 1_024].min
+        clear_wide(cursor_y, cursor_x)
+        clear_wide(cursor_y, cursor_x + count - 1)
+        bytes = text.byteslice(offset, count).bytes
+        run = glyphs.values_at(*bytes)
+        run = bytes.map { |byte| glyphs[byte] ||= styled_cell(byte.chr(Encoding::UTF_8).freeze, 1) } if run.include?(nil)
+        cells[cursor_y][cursor_x, count] = run
+        offset += count
+        if cursor_x + count >= columns
+          @cursor_x = columns - 1
+          @wrap_pending = true
+        else
+          @cursor_x += count
+        end
+      end
+    end
+
+    # Cells are frozen, so equal ones are shared between positions and with the scrollback.
+    def pen
+      @pen ||= begin
+        @pens.clear if @pens.length >= PEN_LIMIT
+        @pens[[foreground, background, attributes, hyperlink]] ||= []
+      end
+    end
+
+    def styled_cell(text, width)
+      Cell.new(text: text, width: width, foreground: foreground, background: background, attributes: attributes,
+        hyperlink: hyperlink).freeze
+    end
+
+    # A character takes one or two cells here, even the few that Unicode draws wider.
+    def cached_width(char)
+      return 1 if char.bytesize == 1 && char.ord.between?(32, 126)
+
+      @widths.clear if @widths.length >= CACHE_LIMIT
+      @widths[char] ||= [self.class.width(char), 2].min
+    end
+
+    # The width of one grapheme cluster, or false when the text is more than one.
+    def cluster_width(text)
+      @clusters.clear if @clusters.length >= CACHE_LIMIT
+      @clusters.fetch(text) { @clusters[text] = text.match?(/\A\X\z/) && [self.class.width(text), 2].min }
+    end
+
+    def blank
+      @blank ||= Cell.new(text: " ", width: 1, foreground: foreground, background: background, attributes: HOME[4]).freeze
+    end
+
+    def blank_row = Array.new(columns, blank)
     # The count of columns whose text continues on the next row, or nil when the line ends here.
     def mark_wrapped(row, length = columns) = row.instance_variable_set(:@wrapped, length)
 
@@ -475,7 +548,7 @@ module Tarazed
       screen << [] while screen.length < rows
       screen.each do |row|
         row.slice!(columns, row.length) if row.length > columns
-        row << Cell.new(text: " ", width: 1, attributes: HOME[4]) while row.length < columns
+        row.concat(Array.new(columns - row.length, DEFAULT_CELL))
         normalize_row(row)
       end
       removed

@@ -25,7 +25,9 @@ module Tarazed
       return if limit.zero?
 
       @rows.shift if @rows.length == limit
-      row = cells.map { |cell| cell.dup.tap { |copy| copy.text = copy.text.dup.freeze }.freeze }
+      row = cells.map do |cell|
+        cell.frozen? && cell.text.frozen? ? cell : cell.dup.tap { |copy| copy.text = copy.text.dup.freeze }.freeze
+      end
       row.instance_variable_set(:@wrapped, cells.instance_variable_get(:@wrapped))
       @rows << row.freeze
     end

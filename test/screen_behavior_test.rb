@@ -143,6 +143,21 @@ class ScreenBehaviorTest < Minitest::Test
     assert_equal 1, @grid.search("cafe\u0301").length
   end
 
+  def test_characters_wider_than_two_cells_keep_the_row_consistent
+    screen("a\u2e3bbc")
+    assert_equal [["a", 1], ["\u2e3b", 2], ["", 0], ["b", 1], ["c", 1]], @grid[0].first(5).map { |cell| [cell.text, cell.width] }
+    @vt.feed("\e[1;2Hxyz")
+    assert_equal "axyzc", @grid.lines.first
+  end
+
+  def test_cells_are_immutable_and_shared_with_the_scrollback
+    screen("a\r\nb", rows: 1)
+    before = @grid[0, 0]
+    @vt.feed("\rc")
+    assert_equal ["b", "c"], [before.text, @grid[0, 0].text]
+    assert_raises(FrozenError) { before.text = "x" }
+  end
+
   def test_combining_marks_per_cell_are_bounded
     screen("e" + "\u0301" * 5_000 + "x")
     assert_operator @grid[0, 0].text.bytesize, :<=, 258

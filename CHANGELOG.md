@@ -16,6 +16,8 @@
 - Mark every row that text or the cursor reaches as damaged, including the row an automatic wrap moves to.
 - Keep spaces at a soft wrap in selections and recorded command input, and stop joining a line that was erased.
 - Report link columns by cell, normalize search queries like the searched text, and bound the combining marks stored in one cell.
+- Keep reading a child's remaining output when it exits before a terminal reply reaches it.
+- Parse typical output 3 to 12 times faster, and cut a full 80-column, 10,000-row scrollback from about 98 MiB to 6 MiB. Grid cells are now frozen and shared, as scrollback cells already were frozen, so assign a new `Cell` to a grid position instead of changing one in place.
 
 ## 0.2.7 - 2026-09-21
 
