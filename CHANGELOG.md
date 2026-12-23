@@ -9,6 +9,13 @@
 - Answer mode queries for supported modes that are off with "reset" instead of "not recognized", report the cursor relative to the origin in origin mode, and ignore device-attribute replies.
 - Keep the cursor position on soft reset (`DECSTR`), keep ANSI and private modes apart, and clear the underline on `SGR 4:0`.
 - Accept options on OSC 133 `A`, `B`, and `C` markers.
+- Keep the cursor's line when the row count shrinks, instead of pushing the prompt into the scrollback while blank rows stay on screen.
+- Give the primary and alternate screens separate saved cursors, and save the character sets with the cursor.
+- Send lines to the scrollback when they scroll off the top above a fixed footer.
+- Follow xterm for relative moves at scroll margins, oversized margins, pending wraps, `DECALN`, and the cursor column after inserting or deleting lines.
+- Mark every row that text or the cursor reaches as damaged, including the row an automatic wrap moves to.
+- Keep spaces at a soft wrap in selections and recorded command input, and stop joining a line that was erased.
+- Report link columns by cell, normalize search queries like the searched text, and bound the combining marks stored in one cell.
 
 ## 0.2.7 - 2026-09-21
 

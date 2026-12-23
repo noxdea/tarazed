@@ -26,12 +26,13 @@ module Tarazed
 
       @rows.shift if @rows.length == limit
       row = cells.map { |cell| cell.dup.tap { |copy| copy.text = copy.text.dup.freeze }.freeze }
-      row.instance_variable_set(:@wrapped, true) if cells.instance_variable_get(:@wrapped)
+      row.instance_variable_set(:@wrapped, cells.instance_variable_get(:@wrapped))
       @rows << row.freeze
     end
 
     def search(query, regex: false, normalize: true, rows: @rows)
       matcher = regex ? Regexp.new(query.to_s) : query.to_s
+      matcher = matcher.unicode_normalize(:nfc) if normalize && !regex
       rows.each_with_index.filter_map do |cells, index|
         text = cells.map(&:text).join.rstrip
         comparable = normalize && text.respond_to?(:unicode_normalize) ? text.unicode_normalize(:nfc) : text

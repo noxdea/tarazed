@@ -205,7 +205,7 @@ module Tarazed
           return
         end
         case @sequence
-        when "#" then grid.cells.each { |row| row.each { |cell| cell.text = "E"; cell.width = 1 } } if byte == "8".ord
+        when "#" then grid.alignment_test if byte == "8".ord
         when /\A[()]/n
           @charsets[@sequence.start_with?("(") ? 0 : 1] = @sequence.bytesize == 1 && byte == 0x30 ? :graphics : :ascii
         end
@@ -287,8 +287,8 @@ module Tarazed
 
     def escape(char)
       case char
-      when "7" then grid.save_cursor
-      when "8" then grid.restore_cursor
+      when "7" then save_cursor
+      when "8" then restore_cursor
       when "D" then grid.linefeed
       when "E" then grid.carriage_return; grid.linefeed
       when "M" then grid.reverse_index
@@ -300,7 +300,19 @@ module Tarazed
         @modes = {7 => true, 25 => true}
         @charsets = [:ascii, :ascii]
         @charset = 0
+        @saved_charsets = nil
       end
+    end
+
+    def save_cursor
+      @saved_charsets = [@charsets.dup, @charset]
+      grid.save_cursor
+    end
+
+    def restore_cursor
+      charsets, @charset = @saved_charsets || [[:ascii, :ascii], 0]
+      @charsets = charsets.dup
+      grid.restore_cursor
     end
 
     def print(char)
@@ -321,12 +333,13 @@ module Tarazed
 
       amount = values.first.zero? ? 1 : values.first
       case final
-      when "A" then grid.move(y: grid.cursor_y - amount)
-      when "B", "e" then grid.move(y: grid.cursor_y + amount)
+      when "A" then grid.move_vertical(-amount)
+      when "B" then grid.move_vertical(amount)
+      when "e" then grid.move(y: grid.cursor_y + amount)
       when "C", "a" then grid.move(x: grid.cursor_x + amount)
       when "D" then grid.move(x: grid.cursor_x - amount)
-      when "E" then grid.move(x: 0, y: grid.cursor_y + amount)
-      when "F" then grid.move(x: 0, y: grid.cursor_y - amount)
+      when "E" then grid.move_vertical(amount, x: 0)
+      when "F" then grid.move_vertical(-amount, x: 0)
       when "G", "`" then grid.move(x: amount - 1)
       when "H", "f" then grid.position(amount, values[1].to_i.zero? ? 1 : values[1])
       when "d" then grid.position(amount, grid.cursor_x + 1)
@@ -342,8 +355,8 @@ module Tarazed
       when "S" then grid.scroll_up(amount)
       when "T" then grid.scroll_down(amount) unless values.length > 1
       when "r" then grid.margins(amount, values[1].to_i.zero? ? grid.rows : values[1])
-      when "s" then grid.save_cursor
-      when "u" then grid.restore_cursor
+      when "s" then save_cursor
+      when "u" then restore_cursor
       when "g" then grid.tab_clear(all: values.first == 3)
       when "m" then sgr(parameters)
       when "h", "l" then values.each { |mode| set_ansi_mode(mode, final == "h") }
@@ -394,6 +407,7 @@ module Tarazed
       @modes = @modes.merge(1 => false, 4 => false, 7 => true, 25 => true, :keypad => false)
       @charsets = [:ascii, :ascii]
       @charset = 0
+      @saved_charsets = nil
     end
 
     def set_ansi_mode(mode, enabled)
@@ -410,7 +424,7 @@ module Tarazed
       when 7 then grid.autowrap = enabled
       when 25 then grid.cursor_visible = enabled
       when 47, 1047 then grid.alternate(enabled, save: false)
-      when 1048 then enabled ? grid.save_cursor : grid.restore_cursor
+      when 1048 then enabled ? save_cursor : restore_cursor
       when 1049 then grid.alternate(enabled)
       when 1000, 1002, 1003
         [1000, 1002, 1003].each { |other| @modes[other] = false unless other == mode } if enabled
