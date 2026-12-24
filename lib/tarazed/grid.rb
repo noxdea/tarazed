@@ -11,7 +11,9 @@ module Tarazed
     DEFAULT_CELL = Cell.new(text: " ", width: 1, attributes: HOME[4]).freeze
     CACHE_LIMIT = 4_096
     PEN_LIMIT = 256
-    private_constant :MAX_CELL_BYTES, :HOME, :DEFAULT_CELL, :CACHE_LIMIT, :PEN_LIMIT
+    # ponytail: older rows keep their width, and a renderer cuts them; lay them out when shown if that matters.
+    REFLOW_ROWS = 10_000
+    private_constant :MAX_CELL_BYTES, :HOME, :DEFAULT_CELL, :CACHE_LIMIT, :PEN_LIMIT, :REFLOW_ROWS
 
     attr_reader :columns, :rows, :cells, :scrollback, :cursor_x, :cursor_y, :scroll_top, :scroll_bottom,
       :synchronized, :foreground, :background, :attributes, :hyperlink
@@ -373,26 +375,41 @@ module Tarazed
       end
     end
 
-    def resize(columns:, rows:)
+    # Another width lays the lines of the primary screen and the scrollback out again, but cuts the rows from
+    # fixed_row on: a shell draws its prompt again itself. Rows count from the start of the history, as in
+    # history_row. Returns a function from such a row number to the new one.
+    def resize(columns:, rows:, fixed_row: nil)
       validate_dimensions(columns, rows)
-      previous_columns = @columns
-      @cursor_x += 1 if @wrap_pending && columns > previous_columns
+      previous_columns, previous_rows = @columns, @rows
+      @cursor_x += 1 if @wrap_pending && columns != previous_columns
       @columns, @rows = columns, rows
+      moved = :itself.to_proc
+      wraps = @wrap_pending && columns == previous_columns
       if alternate?
         @cursor_y -= resize_screen(cells, cursor_y).length
-        removed = resize_screen(@alternate, @primary_saved[1])
-        @primary_saved = @primary_saved.dup.tap { |saved| saved[1] -= removed.length }.freeze
+        x, y, *style, pending = @primary_saved
+        if columns == previous_columns
+          y -= hide_rows(@alternate, y)
+        else
+          x += 1 if pending
+          @alternate, x, y, moved = reflow(@alternate, x, y, previous_rows, nil)
+          pending = x == columns
+        end
+        @primary_saved = [x, y, *style, pending].freeze
+      elsif columns == previous_columns
+        @cursor_y -= hide_rows(cells, cursor_y)
       else
-        removed = resize_screen(cells, cursor_y)
-        @cursor_y -= removed.length
+        @cells, @cursor_x, @cursor_y, moved = reflow(cells, cursor_x, cursor_y, previous_rows, fixed_row)
+        wraps = cursor_x == columns
       end
-      removed.each { |row| scrollback.push(row) }
       added_tabs = (previous_columns...columns).select { |column| column.positive? && (column % 8).zero? }
       @tabs = (@tabs.select { |column| column < columns } + added_tabs).uniq.sort
       @scroll_top, @scroll_bottom = 0, rows - 1
       move
+      @wrap_pending = wraps
       @damage_rows.clear
       mark_all_damage
+      moved
     end
 
     # Coordinates are [column, row]; finish is exclusive, including scrollback
@@ -541,6 +558,38 @@ module Tarazed
         cells[cursor_y][column] = blank
       end
       mark_damage(cursor_y)
+    end
+
+    def hide_rows(screen, cursor)
+      resize_screen(screen, cursor).each { |row| scrollback.push(row) }.length
+    end
+
+    def reflow(screen, cursor_x, cursor_y, previous_rows, fixed_row)
+      history = scrollback.to_a
+      skipped = [history.length - REFLOW_ROWS, 0].max
+      skipped -= 1 while skipped.positive? && Reflow.wrapped(history[skipped - 1])
+      base = scrollback.total - history.length + skipped
+      top = history.length - skipped
+      used = [cursor_y, screen.rindex { |row| Reflow.used(row).positive? } || 0].max + 1
+      source = history.drop(skipped).concat(screen.first(used))
+      fixed = fixed_row ? (fixed_row - base).clamp(0, source.length) : source.length
+
+      layout = Reflow.new(source.first(fixed), columns, cursor: [top + cursor_y, cursor_x])
+      locate = lambda do |index, column|
+        index < fixed ? layout.position(index, column) : [index - fixed + layout.rows.length, [column, columns - 1].min]
+      end
+      all = layout.rows + source.drop(fixed)
+      cursor_row, cursor_x = locate.call(top + cursor_y, cursor_x)
+      top = locate.call(top, 0).first
+      # A full screen stays full; one that was cleared does not get its old lines back.
+      top = [top, all.length - [previous_rows, rows].min].min if used == previous_rows
+      top = [top, cursor_row + 1 - rows, 0].max
+
+      scrollback.replace(history.first(skipped).concat(all.first(top)), base + top)
+      screen = all[top, rows].map { |row| row.frozen? ? row.dup : row }
+      resize_screen(screen, cursor_row - top)
+      moved = ->(row) { row < base ? row : base + locate.call(row - base, 0).first }
+      [screen, cursor_x, cursor_row - top, moved]
     end
 
     # Drop rows below the cursor before rows above it, and return the ones that left the top.

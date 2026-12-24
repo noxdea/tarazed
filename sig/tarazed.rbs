@@ -120,7 +120,7 @@ module Tarazed
     def save_cursor: () -> void
     def restore_cursor: () -> void
     def alternate: (bool enable, ?save: bool) -> void
-    def resize: (columns: Integer, rows: Integer) -> void
+    def resize: (columns: Integer, rows: Integer, ?fixed_row: Integer?) -> ^(Integer) -> Integer
     def selection: ([Integer, Integer] start, [Integer, Integer] finish, ?history: bool) -> String
     def links: (Integer row) -> Array[{url: String, column: Integer, end_column: Integer}]
     def file_paths: (Integer row, ?cwd: String) -> Array[{path: String, line: Integer, column: Integer}]
@@ -137,6 +137,7 @@ module Tarazed
     attr_reader bell_count: Integer
     attr_accessor on_clipboard: (^(String) -> untyped)?
 
+    def resize: (columns: Integer, rows: Integer) -> void
     def initialize: (?Grid grid, ?command_limit: Integer, ?on_command: ^(Command) -> untyped) ?{ (String) -> void } -> void
     def commands: () -> Array[Command]
     def clear_commands: () -> self

@@ -25,11 +25,13 @@ module Tarazed
       return if limit.zero?
 
       @rows.shift if @rows.length == limit
-      row = cells.map do |cell|
-        cell.frozen? && cell.text.frozen? ? cell : cell.dup.tap { |copy| copy.text = copy.text.dup.freeze }.freeze
-      end
-      row.instance_variable_set(:@wrapped, cells.instance_variable_get(:@wrapped))
-      @rows << row.freeze
+      @rows << freeze_row(cells)
+    end
+
+    # total counts the rows that ever left the screen, so the last of the given rows is number total - 1.
+    def replace(rows, total)
+      @rows = rows.last(limit).map { |cells| cells.frozen? ? cells : freeze_row(cells) }
+      @total = total
     end
 
     def search(query, regex: false, normalize: true, rows: @rows)
@@ -53,5 +55,15 @@ module Tarazed
     end
 
     def advance(count) = @total += count
+
+    private
+
+    def freeze_row(cells)
+      row = cells.map do |cell|
+        cell.frozen? && cell.text.frozen? ? cell : cell.dup.tap { |copy| copy.text = copy.text.dup.freeze }.freeze
+      end
+      row.instance_variable_set(:@wrapped, cells.instance_variable_get(:@wrapped))
+      row.freeze
+    end
   end
 end

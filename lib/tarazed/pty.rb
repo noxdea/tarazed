@@ -106,7 +106,7 @@ module Tarazed
       dimensions = [columns, rows]
       return self if @pty_size == dimensions
 
-      grid.resize(columns: columns, rows: rows) unless grid.columns == columns && grid.rows == rows
+      vt.resize(columns: columns, rows: rows) unless grid.columns == columns && grid.rows == rows
       @native ? @native.resize(columns, rows) : reader.winsize = [rows, columns]
       @pty_size = dimensions
       self
