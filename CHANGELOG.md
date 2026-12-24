@@ -1,5 +1,12 @@
 # Changelog
 
+## [Unreleased]
+
+- Lay wrapped lines out again when the width changes, in the scrollback too. A narrower terminal used to cut the end
+  of long lines for good. `VT#resize` also moves recorded commands to their new rows.
+- Keep a full line wrapping when only the height changes. The next character replaced its last one.
+- Draw the control pictures of the DEC line drawing set (`b` to `e`, `h`, and `i`).
+
 ## 0.2.8 - 2026-12-24
 
 - Add the first level of the Kitty keyboard protocol, so that programs can tell Shift+Enter from Enter, Ctrl+I from Tab, and Escape from the start of a sequence. The keys return to normal when a command finishes.

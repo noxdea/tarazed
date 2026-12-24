@@ -4,7 +4,8 @@ require "uri"
 
 module Tarazed
   class VT
-    DEC_GRAPHICS = {"`" => "◆", "a" => "▒", "f" => "°", "g" => "±", "j" => "┘", "k" => "┐",
+    DEC_GRAPHICS = {"`" => "◆", "a" => "▒", "b" => "␉", "c" => "␌", "d" => "␍", "e" => "␊",
+      "f" => "°", "g" => "±", "h" => "␤", "i" => "␋", "j" => "┘", "k" => "┐",
       "l" => "┌", "m" => "└", "n" => "┼", "o" => "⎺", "p" => "⎻", "q" => "─", "r" => "⎼", "s" => "⎽",
       "t" => "├", "u" => "┤", "v" => "┴", "w" => "┬", "x" => "│", "y" => "≤", "z" => "≥", "{" => "π",
       "|" => "≠", "}" => "£", "~" => "·"}.freeze
@@ -48,6 +49,21 @@ module Tarazed
     end
 
     def commands = @commands.dup.freeze
+
+    # Resizes the grid and keeps the commands on their rows.
+    def resize(columns:, rows:)
+      pending = @pending_command
+      moved = grid.resize(columns: columns, rows: rows, fixed_row: (pending[:prompt_row] if pending && !pending[:started_at]))
+      @commands.map! do |command|
+        range = command.output_range
+        command.with(prompt_row: moved.call(command.prompt_row),
+          output_range: range && (moved.call(range.begin)..moved.call(range.end)).freeze)
+      end
+      return unless pending
+
+      %i[prompt_row output_start].each { |key| pending[key] = moved.call(pending[key]) if pending[key] }
+      pending[:input_start] = [pending[:input_start][0], moved.call(pending[:input_start][1])] if pending[:input_start]
+    end
     def clear_commands
       @commands.clear
       @pending_command = nil

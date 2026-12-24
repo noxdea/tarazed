@@ -3,6 +3,7 @@
 require_relative "tarazed/version"
 require_relative "tarazed/cell"
 require_relative "tarazed/scrollback"
+require_relative "tarazed/reflow"
 require_relative "tarazed/grid"
 require_relative "tarazed/vt"
 require_relative "tarazed/pty"

@@ -28,7 +28,7 @@ POSIX or Windows ConPTY session without depending on an editor or UI toolkit.
 
 ## Features
 
-- Unicode-aware cell grid with bounded scrollback
+- Unicode-aware cell grid with bounded scrollback, which lays long lines out again when the width changes
 - Chunk-safe VT parsing for terminal controls, input, links, and selection
 - Keyboard, mouse, bracketed-paste, and terminal-reply encoding
 - POSIX PTY and 64-bit Windows ConPTY sessions behind one API
@@ -63,6 +63,17 @@ A renderer reads `screen.cells`, redraws the rows in `screen.damage_rows`, and
 calls `screen.clear_damage`. Cells are frozen and shared. `cursor_shape`
 (`:block`, `:underline`, or `:bar`) and `cursor_blink` hold the cursor style a
 program asked for, and are `nil` until it asks.
+
+## Resizing
+
+`terminal.resize(columns:, rows:)` lays wrapped lines out again, so no text is lost
+when a window becomes narrower and then wider. This covers the primary screen and
+the last 10,000 rows of the scrollback; older rows keep their width. Rows of the
+scrollback can be shorter or longer than `screen.columns`.
+
+With [shell integration](#shell-integration), the prompt is cut instead, because the
+shell draws it again, and `commands` move with their rows. A `PTY` or `Session` does
+all of this in its own `resize`.
 
 ## Keys
 

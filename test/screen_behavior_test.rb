@@ -43,6 +43,13 @@ class ScreenBehaviorTest < Minitest::Test
     assert_equal "1234567890ab", @grid.lines.first
   end
 
+  def test_a_full_line_still_wraps_after_the_height_changes
+    screen("1234567890")
+    @grid.resize(columns: 10, rows: 6)
+    @vt.feed("ab")
+    assert_equal %w[1234567890 ab], @grid.lines.first(2)
+  end
+
   def test_leaving_the_alternate_screen_restores_the_shell_cursor
     screen("main\e[?1049h\e[3;3H\e7\e8\e[?1049l")
     assert_equal [4, 0], cursor
@@ -97,6 +104,8 @@ class ScreenBehaviorTest < Minitest::Test
   end
 
   def test_saved_cursor_includes_the_character_set
+    screen("\e(0bcdehi")
+    assert_equal "␉␌␍␊␤␋", @grid.lines.first
     screen("\e(0\e7\e(Bq\e8q")
     assert_equal "─", @grid.lines.first
     @vt.feed("\e[2;1H\e(B\e7\e(0\e8q")
