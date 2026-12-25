@@ -5,6 +5,9 @@
 - Lay wrapped lines out again when the width changes, in the scrollback too. A narrower terminal used to cut the end
   of long lines for good. `VT#resize` also moves recorded commands to their new rows.
 - Keep a full line wrapping when only the height changes. The next character replaced its last one.
+- Process output faster: plain and colored logs in about half of the time, Japanese text and full-screen programs in
+  about a third.
+- Fix an error on the second change of the width while a full-screen program covers a full line with the cursor at its end.
 - Draw the control pictures of the DEC line drawing set (`b` to `e`, `h`, and `i`).
 
 ## 0.2.8 - 2026-12-24

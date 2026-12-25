@@ -11,9 +11,12 @@ module Tarazed
     DEFAULT_CELL = Cell.new(text: " ", width: 1, attributes: HOME[4]).freeze
     CACHE_LIMIT = 4_096
     PEN_LIMIT = 256
+    STYLE_LIMIT = 64
+    # A pen keeps cells by byte, and those of other characters in a table behind them.
+    WIDE_GLYPHS = 256
     # ponytail: older rows keep their width, and a renderer cuts them; lay them out when shown if that matters.
     REFLOW_ROWS = 10_000
-    private_constant :MAX_CELL_BYTES, :HOME, :DEFAULT_CELL, :CACHE_LIMIT, :PEN_LIMIT, :REFLOW_ROWS
+    private_constant :MAX_CELL_BYTES, :HOME, :DEFAULT_CELL, :CACHE_LIMIT, :PEN_LIMIT, :STYLE_LIMIT, :WIDE_GLYPHS, :REFLOW_ROWS
 
     attr_reader :columns, :rows, :cells, :scrollback, :cursor_x, :cursor_y, :scroll_top, :scroll_bottom,
       :synchronized, :foreground, :background, :attributes, :hyperlink
@@ -24,6 +27,7 @@ module Tarazed
       @columns, @rows = columns, rows
       @scrollback = Scrollback.new(scrollback)
       @pens, @widths, @clusters = {}, {}, {}
+      @styles = {}.compare_by_identity
       reset
     end
 
@@ -164,6 +168,52 @@ module Tarazed
       put_ascii_rows(text)
     end
 
+    # Internal parser fast path for SGR: the same parameters lead from one style to the same other one.
+    def change_style(parameters)
+      styles = @styles[pen] ||= {}
+      if (style = styles[parameters])
+        @foreground, @background, @attributes, @pen = style
+        @blank = nil
+      else
+        yield
+        styles.clear if styles.length >= STYLE_LIMIT
+        styles[parameters] = [foreground, background, attributes, pen].freeze
+      end
+    end
+
+    # Internal parser fast path for characters of one width that never join each other.
+    def put_run(chars, width)
+      return chars.each { |char| put(char) } if insert_mode || columns < width
+
+      # The text before the run can still take the first one into its cell.
+      put(chars.first)
+      glyphs = pen[WIDE_GLYPHS] ||= {}
+      glyphs.clear if glyphs.length >= CACHE_LIMIT
+      tail = pen[0] ||= styled_cell("", 0) if width == 2
+      offset = 1
+      while offset < chars.length
+        mark_damage(cursor_y)
+        if @wrap_pending || cursor_x + width > columns
+          if autowrap
+            mark_wrapped(cells[cursor_y], @wrap_pending ? columns : columns - 1)
+            @cursor_x = 0
+            linefeed
+          elsif width == 2
+            return
+          end
+          @wrap_pending = false
+        end
+        run = chars[offset, (columns - cursor_x) / width].map { |char| glyphs[char] ||= styled_cell(-char, width) }
+        offset += run.length
+        run = run.flat_map { |cell| [cell, tail] } if width == 2
+        clear_wide(cursor_y, cursor_x)
+        clear_wide(cursor_y, cursor_x + run.length - 1)
+        cells[cursor_y][cursor_x, run.length] = run
+        @wrap_pending = cursor_x + run.length >= columns
+        @cursor_x = [cursor_x + run.length, columns - 1].min
+      end
+    end
+
     def self.width(char)
       return 1 if char.bytesize == 1 && char.ord.between?(32, 126)
 
@@ -244,7 +294,8 @@ module Tarazed
     def scroll_up(count = 1)
       [count, scroll_bottom - scroll_top + 1].min.times do
         removed = cells.delete_at(scroll_top)
-        scrollback.push(removed) if scroll_top.zero? && !alternate?
+        # Cells are frozen and the row has left the screen for good, so the scrollback needs no copy.
+        scrollback.push(removed.freeze) if scroll_top.zero? && !alternate?
         cells.insert(scroll_bottom, blank_row)
       end
       mark_all_damage
@@ -394,6 +445,7 @@ module Tarazed
           x += 1 if pending
           @alternate, x, y, moved = reflow(@alternate, x, y, previous_rows, nil)
           pending = x == columns
+          x -= 1 if pending
         end
         @primary_saved = [x, y, *style, pending].freeze
       elsif columns == previous_columns
@@ -520,7 +572,7 @@ module Tarazed
     # Cells are frozen, so equal ones are shared between positions and with the scrollback.
     def pen
       @pen ||= begin
-        @pens.clear if @pens.length >= PEN_LIMIT
+        [@pens, @styles].each(&:clear) if @pens.length >= PEN_LIMIT
         @pens[[foreground, background, attributes, hyperlink]] ||= []
       end
     end
@@ -553,9 +605,10 @@ module Tarazed
     def mark_wrapped(row, length = columns) = row.instance_variable_set(:@wrapped, length)
 
     def erase_cells(first, last)
-      (first..last).each do |column|
-        clear_wide(cursor_y, column)
-        cells[cursor_y][column] = blank
+      if first <= last
+        clear_wide(cursor_y, first)
+        clear_wide(cursor_y, last)
+        cells[cursor_y].fill(blank, first, last - first + 1)
       end
       mark_damage(cursor_y)
     end
