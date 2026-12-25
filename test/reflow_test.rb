@@ -16,6 +16,14 @@ class ReflowTest < Minitest::Test
     [rows, grid.cursor_x, grid.history_row, grid.wrap_pending?]
   end
 
+  def test_the_primary_screen_can_be_resized_again_behind_the_alternate_one
+    grid, vt = terminal(8, 3, "12345678\e[?1049h")
+    [4, 8, 4, 8].each { |columns| vt.resize(columns: columns, rows: 3) }
+    vt.feed("\e[?1049l")
+
+    assert_equal [["12345678"], 7, 0, true], content(grid)
+  end
+
   def test_a_resized_terminal_looks_like_one_that_always_had_the_size
     [2, 5, 7, 10, 16, 40].permutation(3) do |first, second, last|
       resized, vt = terminal(first, 4, TEXT)

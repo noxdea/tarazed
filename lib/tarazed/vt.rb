@@ -12,6 +12,12 @@ module Tarazed
     CSI_SEQUENCE = /\A([<-?]?)([0-9:;]*)([ -\/]*)\z/n
     # Onigmo scans this about ten times faster than the equivalent negated class.
     UNPRINTABLE = /[\x00-\x1f\x7f-\xff]/n
+    # Characters that take two cells and never join the one before: CJK punctuation, kana, Han, Hangul, and full-width forms.
+    WIDE_RUN = /\G(?:\xe3(?:\x80[\x80-\xa9]|\x81[\x81-\xbf]|\x82[\x80-\x96\x9d-\xbf]|[\x83\x90-\xbf][\x80-\xbf])|
+      \xe4[\x80-\xb6\xb8-\xbf][\x80-\xbf]|[\xe5-\xe9\xeb\xec][\x80-\xbf]{2}|\xea[\xb0-\xbf][\x80-\xbf]|
+      \xed(?:[\x80-\x9d][\x80-\xbf]|\x9e[\x80-\xa3])|\xef(?:\xbc[\x81-\xbf]|\xbd[\x80-\xa0]))+/nx
+    # The same with one cell: Latin and Cyrillic letters, box drawing, and blocks.
+    NARROW_RUN = /\G(?:\xc3[\x80-\xbf]|[\xc4\xc5\xd0\xd1][\x80-\xbf]|\xe2(?:[\x94\x95][\x80-\xbf]|\x96[\x80-\x9f]))+/n
     COMPLETE_CSI = /\G\e\[([<-?]?)([0-9:;]{0,64})([ -\/]{0,2})([@-~])/n
     # DECRQM answers "not recognized" for everything else, which makes programs skip the feature.
     ANSI_MODES = [4, 20].freeze
@@ -19,7 +25,7 @@ module Tarazed
     CURSOR_SHAPES = [:block, :underline, :bar].freeze
     SGR_FLAGS = {bold: 1, dim: 2, italic: 3, blink: 5, inverse: 7, hidden: 8, strikethrough: 9}.freeze
     KEYBOARD_STACK_LIMIT = 16
-    private_constant :KEYBOARD_STACK_LIMIT, :CURSOR_SHAPES, :SGR_FLAGS, :CSI_SEQUENCE, :COMPLETE_CSI, :UNPRINTABLE, :ANSI_MODES, :PRIVATE_MODES
+    private_constant :KEYBOARD_STACK_LIMIT, :CURSOR_SHAPES, :SGR_FLAGS, :CSI_SEQUENCE, :COMPLETE_CSI, :UNPRINTABLE, :WIDE_RUN, :NARROW_RUN, :ANSI_MODES, :PRIVATE_MODES
 
     attr_reader :grid, :title, :cwd, :modes, :replies, :bell_count
 
@@ -89,6 +95,13 @@ module Tarazed
           next
         end
         if @state == :ground && byte >= 0xa0
+          if (match = (byte < 0xe3 ? NARROW_RUN : WIDE_RUN).match(@input, index))
+            index = match.end(0)
+            chars = match[0].force_encoding(Encoding::UTF_8).chars
+            grid.put_run(chars, byte < 0xe3 ? 1 : 2)
+            @last_printed = chars.last
+            next
+          end
           length = if byte.between?(0xc2, 0xdf)
             2
           elsif byte.between?(0xe0, 0xef)
@@ -393,7 +406,7 @@ module Tarazed
     end
 
     def csi(final, prefix, parameters, intermediates)
-      return sgr(parameters) if final == "m" && prefix.empty? && intermediates.empty?
+      return grid.change_style(parameters) { sgr(parameters) } if final == "m" && prefix.empty? && intermediates.empty?
 
       values = parameters.split(";", -1).map { |value| value.empty? ? 0 : value.to_i.clamp(0, 1_000_000) }
       values = [0] if values.empty?

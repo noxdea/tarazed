@@ -96,6 +96,8 @@ module Tarazed
     def wrap_pending?: () -> bool
     def put: (String char) -> void
     def put_ascii: (String text) -> void
+    def put_run: (Array[String] chars, Integer width) -> void
+    def change_style: (String parameters) { () -> void } -> void
     def self.width: (String char) -> Integer
     def move: (?x: Integer, ?y: Integer, ?relative: bool) -> void
     def move_vertical: (Integer count, ?x: Integer) -> void

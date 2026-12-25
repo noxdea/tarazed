@@ -25,7 +25,7 @@ module Tarazed
       return if limit.zero?
 
       @rows.shift if @rows.length == limit
-      @rows << freeze_row(cells)
+      @rows << (cells.frozen? ? cells : freeze_row(cells))
     end
 
     # total counts the rows that ever left the screen, so the last of the given rows is number total - 1.
