@@ -43,6 +43,15 @@ class ColorTest < Minitest::Test
     assert_empty @vt.replies
   end
 
+  def test_programs_learn_of_a_new_theme
+    @vt.feed("\e[?996n")
+    @vt.theme = {background: [20, 20, 40]}
+    assert_empty @vt.replies
+    @vt.feed("\e[?996n\e[?2031h")
+    @vt.theme = {background: [250, 240, 200]}
+    assert_equal ["\e[?997;1n", "\e[?997;2n"], @vt.replies
+  end
+
   def test_an_invalid_theme_is_rejected
     [{back: [0, 0, 0]}, {background: "#000"}, {0 => [0, 0]}, {0 => [0, 0, 256]}].each do |theme|
       assert_raises(ArgumentError) { @vt.theme = theme }

@@ -21,7 +21,7 @@ module Tarazed
     COMPLETE_CSI = /\G\e\[([<-?]?)([0-9:;]{0,64})([ -\/]{0,2})([@-~])/n
     # DECRQM answers "not recognized" for everything else, which makes programs skip the feature.
     ANSI_MODES = [4, 20].freeze
-    PRIVATE_MODES = [1, 6, 7, 25, 47, 69, 1000, 1002, 1003, 1004, 1006, 1047, 1048, 1049, 2004, 2026].freeze
+    PRIVATE_MODES = [1, 6, 7, 25, 47, 69, 1000, 1002, 1003, 1004, 1006, 1047, 1048, 1049, 2004, 2026, 2031].freeze
     CURSOR_SHAPES = [:block, :underline, :bar].freeze
     SGR_FLAGS = {bold: 1, dim: 2, italic: 3, blink: 5, inverse: 7, hidden: 8, strikethrough: 9}.freeze
     KEYBOARD_STACK_LIMIT = 16
@@ -39,6 +39,7 @@ module Tarazed
 
     def theme=(colors)
       @palette.theme = colors
+      report_scheme if modes[2031]
       grid.mark_all_damage
     end
 
@@ -497,7 +498,9 @@ module Tarazed
         (values & @saved_modes.keys).each do |mode|
           set_private_mode(mode, @saved_modes[mode]) unless !!modes[mode] == @saved_modes[mode]
         end
-      when "?n" then emit("\e[?#{cursor_report}R") if values.first == 6
+      when "?n"
+        emit("\e[?#{cursor_report}R") if values.first == 6
+        report_scheme if values.first == 996
       when ">c" then emit("\e[>0;1;0c") if values == [0]
       when "?u" then emit("\e[?#{keyboard.last}u")
       when ">u" then push_keyboard(values.first)
@@ -700,6 +703,13 @@ module Tarazed
         @palette.change(name, color)
         grid.mark_all_damage
       end
+    end
+
+    # Tells whether the theme is dark (1) or light (2).
+    def report_scheme
+      return unless (background = theme[:background])
+
+      emit("\e[?997;#{background.zip([299, 587, 114]).sum { |part, weight| part * weight } < 127_500 ? 1 : 2}n")
     end
 
     def reset_colors(command = nil, index = nil)

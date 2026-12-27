@@ -10,8 +10,9 @@
 - Fix an error on the second change of the width while a full-screen program covers a full line with the cursor at its end.
 - Add left and right margins (`DECLRMM` and `DECSLRM`), which Neovim uses to scroll one of several panes side by side,
   and insert and delete columns (`DECIC`, `DECDC`, `DECBI`, and `DECFI`).
-- Add `VT#theme=`, which lets the terminal answer programs that ask for its colors (OSC 4, 10, 11, and 12), as Vim and
-  Neovim do to choose a light or dark scheme. Programs can also change colors, which `VT#color` returns.
+- Add `VT#theme=`, which lets the terminal answer programs that ask for its colors (OSC 4, 10, 11, and 12), as Neovim
+  does to choose a light or dark scheme, and tells them when it changes (mode 2031). Programs can also change colors,
+  which `VT#color` returns.
 - Restore the title that a program saved (`CSI 22 t` and `CSI 23 t`), so that it does not stay after Vim ends, and the
   modes that it saved (`CSI ? s` and `CSI ? r`).
 - Drop the control characters U+0080 to U+009F instead of putting them into cells.

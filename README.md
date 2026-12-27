@@ -100,7 +100,7 @@ terminal never answers a request to read the clipboard.
 
 ## Colors
 
-Vim, Neovim, bat, and other programs ask for the background color to choose a light
+Neovim, bat, and other programs ask for the background color to choose a light
 or dark scheme. The terminal answers once it knows the colors you draw with:
 
 ```ruby
@@ -108,7 +108,8 @@ terminal.theme = {foreground: [220, 220, 220], background: [30, 30, 30], 1 => [2
 ```
 
 The keys are the color numbers 0 to 255, `:foreground`, `:background`, and `:cursor`;
-the default is the palette of xterm. Programs can also change colors. Draw with
+the default is the palette of xterm. Set the theme again when it changes, and programs
+that asked for it (mode 2031) follow. Programs can also change colors. Draw with
 `terminal.color(:background)` or `terminal.color(cell.foreground)` to follow them.
 
 ## PTY Sessions
