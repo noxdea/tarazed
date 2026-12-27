@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## 0.2.9 - 2026-12-28
 
 - Lay wrapped lines out again when the width changes, in the scrollback too. A narrower terminal used to cut the end
   of long lines for good. `VT#resize` also moves recorded commands to their new rows.
