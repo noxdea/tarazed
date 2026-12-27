@@ -19,6 +19,7 @@ module Tarazed
     private_constant :MAX_CELL_BYTES, :HOME, :DEFAULT_CELL, :CACHE_LIMIT, :PEN_LIMIT, :STYLE_LIMIT, :WIDE_GLYPHS, :REFLOW_ROWS
 
     attr_reader :columns, :rows, :cells, :scrollback, :cursor_x, :cursor_y, :scroll_top, :scroll_bottom,
+      :scroll_left, :scroll_right,
       :synchronized, :foreground, :background, :attributes, :hyperlink
     attr_accessor :autowrap, :insert_mode, :origin_mode, :cursor_visible, :cursor_shape, :cursor_blink
 
@@ -59,8 +60,8 @@ module Tarazed
       @cursor_shape = @cursor_blink = nil
       @cursor_x = @cursor_y = 0
       @wrap_pending = false
-      @alternate = nil
-      @scroll_top, @scroll_bottom = 0, rows - 1
+      @alternate = @alternate_saved = nil
+      reset_margins
       @cells = Array.new(rows) { blank_row }
       @damage_rows = Set.new
       @synchronized = false
@@ -76,7 +77,7 @@ module Tarazed
       @autowrap = @cursor_visible = true
       @insert_mode = @origin_mode = false
       @cursor_shape = @cursor_blink = nil
-      @scroll_top, @scroll_bottom = 0, rows - 1
+      reset_margins
       @saved = HOME
       mark_damage(cursor_y)
     end
@@ -114,34 +115,33 @@ module Tarazed
         previous = cells[cursor_y][previous_x]
         joined = previous.text + char
         if (width_of_cluster = cluster_width(joined))
+          limit = line_end
           width = [width_of_cluster, columns].min
-          if previous_x + width > columns && autowrap
+          if previous_x + width > limit && autowrap && limit - scroll_left >= width
             cells[cursor_y][previous_x] = blank
-            mark_wrapped(cells[cursor_y], previous_x)
-            carriage_return
-            linefeed
+            wrap_line(previous_x)
             return put(joined)
           end
-          width = [width, columns - previous_x].min
+          width = [width, limit - previous_x].min
           clear_wide(cursor_y, previous_x + 1) if width == 2 && previous.width < 2
           cells[cursor_y][previous_x + 1] = blank if width < previous.width
           cells[cursor_y][previous_x] = previous.dup.tap { |cell| cell.text, cell.width = joined.freeze, width }.freeze
           if width == 2
             cells[cursor_y][previous_x + 1] = previous.dup.tap { |cell| cell.text, cell.width = "", 0 }.freeze
           end
-          @cursor_x = [previous_x + width, columns - 1].min
-          @wrap_pending = previous_x + width >= columns
+          @cursor_x = [previous_x + width, limit - 1].min
+          @wrap_pending = previous_x + width >= limit
           return
         end
       end
       return if width.zero?
 
-      width = 1 if width > columns
-      if @wrap_pending || (width == 2 && cursor_x == columns - 1)
+      limit = line_end
+      width = 1 if width > limit - scroll_left && width > limit - cursor_x
+      if @wrap_pending || (width == 2 && cursor_x == limit - 1)
         if autowrap
-          mark_wrapped(cells[cursor_y], @wrap_pending ? columns : columns - 1)
-          @cursor_x = 0
-          linefeed
+          wrap_line(@wrap_pending ? columns : columns - 1)
+          limit = line_end
         elsif width == 2
           return
         end
@@ -152,8 +152,8 @@ module Tarazed
       clear_wide(cursor_y, cursor_x + 1) if width == 2
       cells[cursor_y][cursor_x] = styled_cell(-char, width)
       cells[cursor_y][cursor_x + 1] = pen[0] ||= styled_cell("", 0) if width == 2
-      if cursor_x + width >= columns
-        @cursor_x = columns - 1
+      if cursor_x + width >= limit
+        @cursor_x = limit - 1
         @wrap_pending = true
       else
         @cursor_x += width
@@ -183,7 +183,7 @@ module Tarazed
 
     # Internal parser fast path for characters of one width that never join each other.
     def put_run(chars, width)
-      return chars.each { |char| put(char) } if insert_mode || columns < width
+      return chars.each { |char| put(char) } if insert_mode || side_margins? || columns < width
 
       # The text before the run can still take the first one into its cell.
       put(chars.first)
@@ -195,9 +195,7 @@ module Tarazed
         mark_damage(cursor_y)
         if @wrap_pending || cursor_x + width > columns
           if autowrap
-            mark_wrapped(cells[cursor_y], @wrap_pending ? columns : columns - 1)
-            @cursor_x = 0
-            linefeed
+            wrap_line(@wrap_pending ? columns : columns - 1)
           elsif width == 2
             return
           end
@@ -227,7 +225,7 @@ module Tarazed
         y += cursor_y
       end
       top, bottom = origin_mode ? [scroll_top, scroll_bottom] : [0, rows - 1]
-      @cursor_x = x.clamp(0, columns - 1)
+      @cursor_x = origin_mode ? x.clamp(scroll_left, scroll_right) : x.clamp(0, columns - 1)
       @cursor_y = y.clamp(top, bottom)
       @wrap_pending = false
       mark_damage(previous_y).mark_damage(@cursor_y)
@@ -240,17 +238,22 @@ module Tarazed
       move(x: x, y: (cursor_y + count).clamp(top, bottom))
     end
 
-    def position(row, column)
-      move(x: column - 1, y: row - 1 + (origin_mode ? scroll_top : 0))
+    def move_horizontal(count)
+      left = cursor_x < scroll_left ? 0 : scroll_left
+      move(x: (cursor_x + count).clamp(left, line_end - 1))
     end
 
-    def carriage_return = move(x: 0)
-    def backspace = move(x: cursor_x - 1)
+    def position(row, column)
+      move(x: column - 1 + (origin_mode ? scroll_left : 0), y: row - 1 + (origin_mode ? scroll_top : 0))
+    end
+
+    def carriage_return = move(x: cursor_x < scroll_left ? 0 : scroll_left)
+    def backspace = move_horizontal(-1)
 
     def linefeed
       @wrap_pending = false
       if cursor_y == scroll_bottom
-        scroll_up
+        scroll_up if between_sides?
       elsif cursor_y < rows - 1
         mark_damage(cursor_y)
         @cursor_y += 1
@@ -260,7 +263,7 @@ module Tarazed
 
     def reverse_index
       @wrap_pending = false
-      return scroll_down if cursor_y == scroll_top
+      return (scroll_down if between_sides?) if cursor_y == scroll_top
 
       mark_damage(cursor_y)
       @cursor_y = [0, cursor_y - 1].max
@@ -276,7 +279,7 @@ module Tarazed
         else
           @tabs.find { |column| column > cursor_x }
         end
-        move(x: stop || (backward ? 0 : columns - 1))
+        move(x: backward ? stop || 0 : [stop || columns, line_end - 1].min)
       end
     end
 
@@ -291,7 +294,20 @@ module Tarazed
       position(1, 1)
     end
 
+    # Scrolling and the insertion and deletion of text then leave the columns outside alone.
+    def side_margins(left = 1, right = columns)
+      right = [right, columns].min
+      return unless left >= 1 && left < right
+
+      @scroll_left, @scroll_right = left - 1, right - 1
+      position(1, 1)
+    end
+
+    def reset_side_margins = (@scroll_left, @scroll_right = 0, columns - 1)
+
     def scroll_up(count = 1)
+      return shift_rows(scroll_top, count) if side_margins?
+
       [count, scroll_bottom - scroll_top + 1].min.times do
         removed = cells.delete_at(scroll_top)
         # Cells are frozen and the row has left the screen for good, so the scrollback needs no copy.
@@ -302,6 +318,8 @@ module Tarazed
     end
 
     def scroll_down(count = 1)
+      return shift_rows(scroll_top, -count) if side_margins?
+
       [count, scroll_bottom - scroll_top + 1].min.times do
         cells.delete_at(scroll_bottom)
         cells.insert(scroll_top, blank_row)
@@ -325,7 +343,7 @@ module Tarazed
 
     def erase_line(mode = 0)
       first, last = case mode
-      when 0 then [@wrap_pending ? columns : cursor_x, columns - 1]
+      when 0 then [@wrap_pending ? cursor_x + 1 : cursor_x, columns - 1]
       when 1 then [0, cursor_x]
       when 2 then [0, columns - 1]
       else return
@@ -342,6 +360,8 @@ module Tarazed
     end
 
     def insert_characters(count = 1)
+      return shift_columns(cursor_x, -count, cursor_y..cursor_y) if side_margins?
+
       clear_wide(cursor_y, cursor_x) if cells[cursor_y][cursor_x].width.zero?
       cells[cursor_y].insert(cursor_x, *Array.new([count, columns - cursor_x].min, blank))
       cells[cursor_y] = cells[cursor_y].first(columns)
@@ -351,6 +371,8 @@ module Tarazed
     end
 
     def delete_characters(count = 1)
+      return shift_columns(cursor_x, count, cursor_y..cursor_y) if side_margins?
+
       clear_wide(cursor_y, cursor_x)
       count = [count, columns - cursor_x].min
       cells[cursor_y].slice!(cursor_x, count)
@@ -361,9 +383,27 @@ module Tarazed
       @wrap_pending = false
     end
 
+    # Move the columns from the cursor to the right margin, in every row between the margins.
+    def insert_columns(count = 1) = (shift_columns(cursor_x, -count) if cursor_y.between?(scroll_top, scroll_bottom))
+    def delete_columns(count = 1) = (shift_columns(cursor_x, count) if cursor_y.between?(scroll_top, scroll_bottom))
+
+    # DECBI and DECFI move the cursor, or the text when the cursor is at the margin.
+    def back_index
+      return insert_columns if cursor_x == scroll_left
+
+      move(x: cursor_x - 1)
+    end
+
+    def forward_index
+      return move(x: cursor_x + 1) unless cursor_x == scroll_right
+
+      shift_columns(scroll_left, 1) if cursor_y.between?(scroll_top, scroll_bottom)
+    end
+
     # ECMA-48 moves the cursor to the line home position after inserting or deleting lines.
     def insert_lines(count = 1)
-      return unless cursor_y.between?(scroll_top, scroll_bottom)
+      return unless cursor_y.between?(scroll_top, scroll_bottom) && between_sides?
+      return shift_rows(cursor_y, -count).carriage_return if side_margins?
 
       [count, scroll_bottom - cursor_y + 1].min.times do
         cells.delete_at(scroll_bottom)
@@ -374,7 +414,8 @@ module Tarazed
     end
 
     def delete_lines(count = 1)
-      return unless cursor_y.between?(scroll_top, scroll_bottom)
+      return unless cursor_y.between?(scroll_top, scroll_bottom) && between_sides?
+      return shift_rows(cursor_y, count).carriage_return if side_margins?
 
       [count, scroll_bottom - cursor_y + 1].min.times do
         cells.delete_at(cursor_y)
@@ -385,7 +426,7 @@ module Tarazed
     end
 
     def alignment_test
-      @scroll_top, @scroll_bottom = 0, rows - 1
+      reset_margins
       filled = Cell.new(text: "E", width: 1, foreground: foreground, background: background, attributes: HOME[4]).freeze
       @cells = Array.new(rows) { Array.new(columns, filled) }
       @cursor_x = @cursor_y = 0
@@ -412,15 +453,15 @@ module Tarazed
     def alternate(enable, save: true)
       if enable && !alternate?
         save_cursor if save
-        @alternate, @primary_saved, @saved = cells, @saved, HOME
+        @alternate, @primary_saved, @saved = cells, @saved, @alternate_saved || HOME
         @cells = Array.new(rows) { blank_row }
         @cursor_x = @cursor_y = 0
-        @scroll_top, @scroll_bottom = 0, rows - 1
+        reset_margins
         @wrap_pending = false
         mark_all_damage
       elsif !enable && alternate?
-        @cells, @saved, @alternate = @alternate, @primary_saved, nil
-        @scroll_top, @scroll_bottom = 0, rows - 1
+        @cells, @alternate_saved, @saved, @alternate = @alternate, @saved, @primary_saved, nil
+        reset_margins
         restore_cursor if save
         mark_all_damage
       end
@@ -456,7 +497,7 @@ module Tarazed
       end
       added_tabs = (previous_columns...columns).select { |column| column.positive? && (column % 8).zero? }
       @tabs = (@tabs.select { |column| column < columns } + added_tabs).uniq.sort
-      @scroll_top, @scroll_bottom = 0, rows - 1
+      reset_margins
       move
       @wrap_pending = wraps
       @damage_rows.clear
@@ -520,6 +561,61 @@ module Tarazed
 
     private
 
+    def reset_margins
+      @scroll_top, @scroll_bottom = 0, rows - 1
+      reset_side_margins
+    end
+
+    def side_margins? = scroll_right - scroll_left + 1 < columns
+    def between_sides? = cursor_x.between?(scroll_left, scroll_right)
+    # The column behind the last one that text from the cursor on can reach.
+    def line_end = cursor_x > scroll_right ? columns : scroll_right + 1
+
+    # Text between side margins is a part of the row, so it does not make the row continue on the next one.
+    def wrap_line(length)
+      mark_wrapped(cells[cursor_y], length) unless side_margins?
+      @cursor_x = cursor_x < scroll_left ? 0 : scroll_left
+      linefeed
+    end
+
+    # Moves the text between the side margins up by count rows, or down when it is negative.
+    def shift_rows(top, count)
+      parts = (top..scroll_bottom).map do |row|
+        clear_wide(row, scroll_left)
+        clear_wide(row, scroll_right + 1)
+        cells[row][scroll_left..scroll_right]
+      end
+      parts = shifted(parts, count) { Array.new(scroll_right - scroll_left + 1, blank) }
+      parts.each_with_index do |part, index|
+        cells[top + index][scroll_left, part.length] = part
+        normalize_row(cells[top + index])
+        mark_wrapped(cells[top + index], nil)
+      end
+      mark_all_damage
+    end
+
+    # Moves the text between the column and the right margin left, or right when count is negative.
+    def shift_columns(first, count, lines = scroll_top..scroll_bottom)
+      return unless between_sides?
+
+      lines.each do |line|
+        row = cells[line]
+        clear_wide(line, first)
+        clear_wide(line, scroll_right + 1)
+        part = shifted(row[first..scroll_right], count) { blank }
+        row[first, part.length] = part
+        normalize_row(row)
+        mark_wrapped(row, nil)
+        mark_damage(line)
+      end
+      @wrap_pending = false
+    end
+
+    def shifted(items, count)
+      added = Array.new([count.abs, items.length].min) { yield }
+      count.positive? ? items.drop(added.length) + added : added + items.first(items.length - added.length)
+    end
+
     def validate_dimensions(columns, rows)
       return if columns.is_a?(Integer) && rows.is_a?(Integer) && columns.positive? && rows.positive?
 
@@ -527,7 +623,7 @@ module Tarazed
     end
 
     def pristine_default_screen?
-      cursor_x.zero? && cursor_y.zero? && !@wrap_pending && !alternate? && foreground.nil? && background.nil? &&
+      cursor_x.zero? && cursor_y.zero? && !@wrap_pending && !alternate? && !side_margins? && foreground.nil? && background.nil? &&
         hyperlink.nil? && attributes.empty? && cells.all? { |row| row.all? { |cell| cell.text == " " && cell.width == 1 } }
     end
 
@@ -546,13 +642,10 @@ module Tarazed
         mark_damage(cursor_y)
         if @wrap_pending
           @wrap_pending = false
-          if autowrap
-            mark_wrapped(cells[cursor_y])
-            @cursor_x = 0
-            linefeed
-          end
+          wrap_line(columns) if autowrap
         end
-        count = [columns - cursor_x, text.bytesize - offset, 1_024].min
+        limit = line_end
+        count = [limit - cursor_x, text.bytesize - offset, 1_024].min
         clear_wide(cursor_y, cursor_x)
         clear_wide(cursor_y, cursor_x + count - 1)
         bytes = text.byteslice(offset, count).bytes
@@ -560,8 +653,8 @@ module Tarazed
         run = bytes.map { |byte| glyphs[byte] ||= styled_cell(byte.chr(Encoding::UTF_8).freeze, 1) } if run.include?(nil)
         cells[cursor_y][cursor_x, count] = run
         offset += count
-        if cursor_x + count >= columns
-          @cursor_x = columns - 1
+        if cursor_x + count >= limit
+          @cursor_x = limit - 1
           @wrap_pending = true
         else
           @cursor_x += count
@@ -602,7 +695,7 @@ module Tarazed
 
     def blank_row = Array.new(columns, blank)
     # The count of columns whose text continues on the next row, or nil when the line ends here.
-    def mark_wrapped(row, length = columns) = row.instance_variable_set(:@wrapped, length)
+    def mark_wrapped(row, length) = row.instance_variable_set(:@wrapped, length)
 
     def erase_cells(first, last)
       if first <= last

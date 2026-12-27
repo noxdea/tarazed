@@ -21,16 +21,29 @@ module Tarazed
     COMPLETE_CSI = /\G\e\[([<-?]?)([0-9:;]{0,64})([ -\/]{0,2})([@-~])/n
     # DECRQM answers "not recognized" for everything else, which makes programs skip the feature.
     ANSI_MODES = [4, 20].freeze
-    PRIVATE_MODES = [1, 6, 7, 25, 47, 1000, 1002, 1003, 1004, 1006, 1047, 1048, 1049, 2004, 2026].freeze
+    PRIVATE_MODES = [1, 6, 7, 25, 47, 69, 1000, 1002, 1003, 1004, 1006, 1047, 1048, 1049, 2004, 2026].freeze
     CURSOR_SHAPES = [:block, :underline, :bar].freeze
     SGR_FLAGS = {bold: 1, dim: 2, italic: 3, blink: 5, inverse: 7, hidden: 8, strikethrough: 9}.freeze
     KEYBOARD_STACK_LIMIT = 16
-    private_constant :KEYBOARD_STACK_LIMIT, :CURSOR_SHAPES, :SGR_FLAGS, :CSI_SEQUENCE, :COMPLETE_CSI, :UNPRINTABLE, :WIDE_RUN, :NARROW_RUN, :ANSI_MODES, :PRIVATE_MODES
+    TITLE_STACK_LIMIT = 10
+    DYNAMIC_COLORS = {10 => :foreground, 11 => :background, 12 => :cursor}.freeze
+    private_constant :KEYBOARD_STACK_LIMIT, :TITLE_STACK_LIMIT, :DYNAMIC_COLORS, :CURSOR_SHAPES, :SGR_FLAGS, :CSI_SEQUENCE, :COMPLETE_CSI, :UNPRINTABLE, :WIDE_RUN, :NARROW_RUN, :ANSI_MODES, :PRIVATE_MODES
 
     attr_reader :grid, :title, :cwd, :modes, :replies, :bell_count
 
     # Called with the text that a program copies through OSC 52. Without it, the terminal ignores such requests.
     attr_accessor :on_clipboard
+
+    # The colors that the renderer draws with. Without them, the terminal does not answer programs that ask.
+    def theme = @palette.theme
+
+    def theme=(colors)
+      @palette.theme = colors
+      grid.mark_all_damage
+    end
+
+    # The current [red, green, blue] of 0 to 255, :foreground, :background, or :cursor, which programs can change.
+    def color(name) = @palette[name]
 
     def initialize(grid = Grid.new, command_limit: 1_000, on_command: nil, &reply)
       unless command_limit.is_a?(Integer) && command_limit >= 0
@@ -51,6 +64,9 @@ module Tarazed
       @charsets = [:ascii, :ascii]
       @charset = 0
       @bell_count = 0
+      @palette = Palette.new
+      @titles = []
+      @saved_modes = {}
       reset_keyboard
     end
 
@@ -118,7 +134,8 @@ module Tarazed
             char = "\ufffd"
             length = 1
           end
-          print(char)
+          # A control character of ISO 8859 has no glyph, and acting on it would let it pass filters that look for escapes.
+          print(char) unless byte == 0xc2 && char < "\u00a0"
           index += length
           next
         end
@@ -375,6 +392,8 @@ module Tarazed
       when "D" then grid.linefeed
       when "E" then grid.carriage_return; grid.linefeed
       when "M" then grid.reverse_index
+      when "6" then grid.back_index
+      when "9" then grid.forward_index
       when "H" then grid.tab_set
       when "=" then @modes[:keypad] = true
       when ">" then @modes[:keypad] = false
@@ -384,6 +403,9 @@ module Tarazed
         @charsets = [:ascii, :ascii]
         @charset = 0
         @saved_charsets = nil
+        @titles.clear
+        @saved_modes.clear
+        reset_colors
         reset_keyboard
       end
     end
@@ -418,13 +440,14 @@ module Tarazed
       when "A" then grid.move_vertical(-amount)
       when "B" then grid.move_vertical(amount)
       when "e" then grid.move(y: grid.cursor_y + amount)
-      when "C", "a" then grid.move(x: grid.cursor_x + amount)
-      when "D" then grid.move(x: grid.cursor_x - amount)
-      when "E" then grid.move_vertical(amount, x: 0)
-      when "F" then grid.move_vertical(-amount, x: 0)
-      when "G", "`" then grid.move(x: amount - 1)
+      when "C" then grid.move_horizontal(amount)
+      when "a" then grid.move(x: grid.cursor_x + amount)
+      when "D" then grid.move_horizontal(-amount)
+      when "E" then grid.move_vertical(amount); grid.carriage_return
+      when "F" then grid.move_vertical(-amount); grid.carriage_return
+      when "G", "`" then grid.move(x: amount - 1 + (grid.origin_mode ? grid.scroll_left : 0))
       when "H", "f" then grid.position(amount, values[1].to_i.zero? ? 1 : values[1])
-      when "d" then grid.position(amount, grid.cursor_x + 1)
+      when "d" then grid.move(y: amount - 1 + (grid.origin_mode ? grid.scroll_top : 0))
       when "I" then grid.tab([amount, grid.columns].min)
       when "Z" then grid.tab([amount, grid.columns].min, backward: true)
       when "J" then grid.erase_display(values.first)
@@ -437,7 +460,9 @@ module Tarazed
       when "S" then grid.scroll_up(amount)
       when "T" then grid.scroll_down(amount) unless values.length > 1
       when "r" then grid.margins(amount, values[1].to_i.zero? ? grid.rows : values[1])
-      when "s" then save_cursor
+      when "s"
+        # Without a second meaning of its own, the sequence that sets the side margins saves the cursor.
+        modes[69] ? grid.side_margins(amount, values[1].to_i.zero? ? grid.columns : values[1]) : save_cursor
       when "u" then restore_cursor
       when "g" then grid.tab_clear(all: values.first == 3)
       when "h", "l" then values.each { |mode| set_ansi_mode(mode, final == "h") }
@@ -452,6 +477,13 @@ module Tarazed
         emit("\e[8;#{grid.rows};#{grid.columns}t") if values.first == 18
         # The title comes from program output. Echoing it would let a printed file type into the shell.
         emit("\e]l\e\\") if values.first == 21
+        # Icon names (1) are not kept, so they have nothing to save.
+        if values.first == 22 && values[1] != 1
+          @titles.shift if @titles.length == TITLE_STACK_LIMIT
+          @titles << title
+        elsif values.first == 23 && values[1] != 1 && !@titles.empty?
+          @title = @titles.pop
+        end
       end
     end
 
@@ -460,6 +492,11 @@ module Tarazed
       when "?J" then grid.erase_display(values.first)
       when "?K" then grid.erase_line(values.first)
       when "?h", "?l" then values.each { |mode| set_private_mode(mode, final == "h") }
+      when "?s" then (values & PRIVATE_MODES).each { |mode| @saved_modes[mode] = !!modes[mode] }
+      when "?r"
+        (values & @saved_modes.keys).each do |mode|
+          set_private_mode(mode, @saved_modes[mode]) unless !!modes[mode] == @saved_modes[mode]
+        end
       when "?n" then emit("\e[?#{cursor_report}R") if values.first == 6
       when ">c" then emit("\e[>0;1;0c") if values == [0]
       when "?u" then emit("\e[?#{keyboard.last}u")
@@ -473,6 +510,8 @@ module Tarazed
       case prefix + intermediates + final
       when "!p" then soft_reset
       when " q" then set_cursor_style(values.first)
+      when "'}" then grid.insert_columns([values.first, 1].max)
+      when "'~" then grid.delete_columns([values.first, 1].max)
       when "$p" then emit("\e[#{values.first};#{mode_state(values.first, ANSI_MODES)}$y")
       when "?$p" then emit("\e[?#{values.first};#{mode_state(values.first, PRIVATE_MODES)}$y")
       end
@@ -518,12 +557,13 @@ module Tarazed
     end
 
     def cursor_report
-      "#{grid.cursor_y + 1 - (grid.origin_mode ? grid.scroll_top : 0)};#{grid.cursor_x + 1}"
+      "#{grid.cursor_y + 1 - (grid.origin_mode ? grid.scroll_top : 0)};" \
+        "#{grid.cursor_x + 1 - (grid.origin_mode ? grid.scroll_left : 0)}"
     end
 
     def soft_reset
       grid.soft_reset
-      @modes = @modes.merge(1 => false, 4 => false, 7 => true, 25 => true, :keypad => false)
+      @modes = @modes.merge(1 => false, 4 => false, 7 => true, 25 => true, 69 => false, :keypad => false)
       @charsets = [:ascii, :ascii]
       @charset = 0
       @saved_charsets = nil
@@ -542,6 +582,7 @@ module Tarazed
       when 6 then grid.origin_mode = enabled; grid.position(1, 1)
       when 7 then grid.autowrap = enabled
       when 25 then grid.cursor_visible = enabled
+      when 69 then grid.reset_side_margins
       when 47, 1047 then grid.alternate(enabled, save: false)
       when 1048 then enabled ? save_cursor : restore_cursor
       when 1049 then grid.alternate(enabled)
@@ -626,6 +667,7 @@ module Tarazed
       text = sequence.dup.force_encoding(Encoding::UTF_8)
       valid_utf8 = text.valid_encoding?
       command, payload = text.scrub.split(";", 2)
+      return reset_colors(command) if command&.match?(/\A1(?:04|1[0-2])\z/) && payload.to_s.empty?
       return unless payload
 
       case command
@@ -634,9 +676,42 @@ module Tarazed
       when "8"
         _, url = payload.split(";", 2)
         grid.hyperlink = url.nil? || url.empty? ? nil : url.freeze
+      when "4" then payload.split(";").each_slice(2).first(256).each { |index, value| indexed_color(index, value) }
+      when "10", "11", "12"
+        payload.split(";").first(3).each_with_index { |value, index| set_color(DYNAMIC_COLORS[command.to_i + index], command.to_i + index, value) }
+      when "104" then payload.split(";").each { |index| reset_colors(command, index) }
       when "52" then copy(payload)
       when "133" then shell_marker(payload)
       end
+    end
+
+    def indexed_color(index, value)
+      set_color(index.to_i, "4;#{index.to_i}", value) if value && index.match?(/\A\d{1,3}\z/) && index.to_i <= 255
+    end
+
+    # The answer holds only digits, so a printed file cannot type words into the shell with it.
+    def set_color(name, code, value)
+      return unless name
+
+      if value == "?"
+        color = @palette[name] unless theme.empty?
+        emit("\e]#{code};rgb:#{color.map { |part| format("%02x", part) * 2 }.join("/")}\e\\") if color
+      elsif (color = Palette.parse(value))
+        @palette.change(name, color)
+        grid.mark_all_damage
+      end
+    end
+
+    def reset_colors(command = nil, index = nil)
+      case command
+      when nil then @palette.reset
+      when "104"
+        return if index && !index.match?(/\A\d{1,3}\z/)
+
+        index ? @palette.reset(index.to_i) : (0..255).each { |number| @palette.reset(number) }
+      else @palette.reset(DYNAMIC_COLORS[command.to_i - 100])
+      end
+      grid.mark_all_damage
     end
 
     # A request to read the clipboard ("?") is not Base64, so it ends here without a reply.
@@ -738,6 +813,7 @@ module Tarazed
       answer = case request
       when "m" then sgr_report
       when "r" then "#{grid.scroll_top + 1};#{grid.scroll_bottom + 1}r"
+      when "s" then "#{grid.scroll_left + 1};#{grid.scroll_right + 1}s" if modes[69]
       when " q" then cursor_style_report
       end
       emit("\eP#{answer ? 1 : 0}$r#{answer}\e\\")

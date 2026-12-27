@@ -30,6 +30,7 @@ POSIX or Windows ConPTY session without depending on an editor or UI toolkit.
 
 - Unicode-aware cell grid with bounded scrollback, which lays long lines out again when the width changes
 - Chunk-safe VT parsing for terminal controls, input, links, and selection
+- Margins on all four sides, so that editors can scroll one of several panes
 - Keyboard, mouse, bracketed-paste, and terminal-reply encoding
 - POSIX PTY and 64-bit Windows ConPTY sessions behind one API
 - OSC 133 command history and OSC 7 working-directory tracking
@@ -96,6 +97,19 @@ terminal.on_clipboard = ->(text) { my_clipboard.write(text) }
 Any program output can then replace the clipboard, including a file that you print,
 so make this a choice of your users. Text is valid UTF-8 of at most 12 KiB. The
 terminal never answers a request to read the clipboard.
+
+## Colors
+
+Vim, Neovim, bat, and other programs ask for the background color to choose a light
+or dark scheme. The terminal answers once it knows the colors you draw with:
+
+```ruby
+terminal.theme = {foreground: [220, 220, 220], background: [30, 30, 30], 1 => [205, 49, 49]}
+```
+
+The keys are the color numbers 0 to 255, `:foreground`, `:background`, and `:cursor`;
+the default is the palette of xterm. Programs can also change colors. Draw with
+`terminal.color(:background)` or `terminal.color(cell.foreground)` to follow them.
 
 ## PTY Sessions
 

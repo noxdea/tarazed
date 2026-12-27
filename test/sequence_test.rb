@@ -12,12 +12,37 @@ class SequenceTest < Minitest::Test
   def test_private_and_intermediate_sequences_do_not_alias_plain_ones
     @vt.feed("top\r\nabcdef\e[2;4H")
     ["\e[?u", "\e[>1u", "\e[<u", "\e[=1;1u", "\e[?1;1;0S", "\e[?1s", "\e[?5W", "\e[>4;1m", "\e[2 q", "\e[>0q",
-      "\e[2 @", "\e[2 A", "\e[1;1;2;2$r", "\e[1;1;2;2;1$x", "\e[1;2'}", "\e[3?1H", "\e[1\"q"].each do |sequence|
+      "\e[2 @", "\e[2 A", "\e[1;1;2;2$r", "\e[1;1;2;2;1$x", "\e[3?1H", "\e[1\"q"].each do |sequence|
       @vt.feed(sequence)
       assert_equal ["top", "abcdef", "", "", ""], @grid.lines, sequence.inspect
       assert_equal [3, 1], [@grid.cursor_x, @grid.cursor_y], sequence.inspect
       assert_equal [0, 4], [@grid.scroll_top, @grid.scroll_bottom], sequence.inspect
     end
+  end
+
+  def test_control_characters_of_iso_8859_are_dropped
+    @vt.feed("a\u0084b\u009b31mc")
+    assert_equal ["ab31mc", ""], @grid.lines.first(2)
+    assert_nil @grid[0, 5].foreground
+  end
+
+  def test_titles_and_modes_are_saved_and_restored
+    @vt.feed("\e]2;shell\a\e[22;0t\e]2;editor\a\e[22;1t\e[23;1t")
+    assert_equal "editor", @vt.title
+    @vt.feed("\e[23;0t")
+    assert_equal "shell", @vt.title
+    @vt.feed("\e[23t\e[1;3H\e[?25;1000;1;6s\e[?25l\e[?1000h\e[?25;1000;1;6;5r")
+    assert_equal "shell", @vt.title
+    assert @grid.cursor_visible
+    refute @vt.modes[1000]
+    assert_equal 2, @grid.cursor_x, "a mode that did not change has no side effect"
+  end
+
+  def test_each_screen_keeps_its_saved_cursor
+    @vt.feed("\e[2;3H\e7\e[?47h\e[4;5H\e7\e[?47l\e8")
+    assert_equal [2, 1], [@grid.cursor_x, @grid.cursor_y]
+    @vt.feed("\e[?47h\e8")
+    assert_equal [4, 3], [@grid.cursor_x, @grid.cursor_y]
   end
 
   def test_escape_intermediates_consume_their_final_byte

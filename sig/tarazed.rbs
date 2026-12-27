@@ -65,6 +65,8 @@ module Tarazed
     attr_reader cursor_y: Integer
     attr_reader scroll_top: Integer
     attr_reader scroll_bottom: Integer
+    attr_reader scroll_left: Integer
+    attr_reader scroll_right: Integer
     attr_accessor foreground: color
     attr_accessor background: color
     attr_accessor attributes: attributes
@@ -101,6 +103,7 @@ module Tarazed
     def self.width: (String char) -> Integer
     def move: (?x: Integer, ?y: Integer, ?relative: bool) -> void
     def move_vertical: (Integer count, ?x: Integer) -> void
+    def move_horizontal: (Integer count) -> void
     def position: (Integer row, Integer column) -> void
     def carriage_return: () -> void
     def backspace: () -> void
@@ -110,6 +113,8 @@ module Tarazed
     def tab_set: () -> Array[Integer]
     def tab_clear: (?all: bool) -> void
     def margins: (?Integer top, ?Integer bottom) -> void
+    def side_margins: (?Integer left, ?Integer right) -> void
+    def reset_side_margins: () -> void
     def scroll_up: (?Integer count) -> void
     def scroll_down: (?Integer count) -> void
     def erase_display: (?Integer mode) -> void
@@ -117,6 +122,10 @@ module Tarazed
     def erase_characters: (?Integer count) -> void
     def insert_characters: (?Integer count) -> void
     def delete_characters: (?Integer count) -> void
+    def insert_columns: (?Integer count) -> void
+    def delete_columns: (?Integer count) -> void
+    def back_index: () -> void
+    def forward_index: () -> void
     def insert_lines: (?Integer count) -> void
     def delete_lines: (?Integer count) -> void
     def save_cursor: () -> void
@@ -128,6 +137,9 @@ module Tarazed
     def file_paths: (Integer row, ?cwd: String) -> Array[{path: String, line: Integer, column: Integer}]
   end
 
+  type rgb = [Integer, Integer, Integer]
+  type color_name = Integer | :foreground | :background | :cursor
+
   class VT
     DEC_GRAPHICS: Hash[String, String]
 
@@ -138,6 +150,9 @@ module Tarazed
     attr_reader replies: Array[String]
     attr_reader bell_count: Integer
     attr_accessor on_clipboard: (^(String) -> untyped)?
+    attr_accessor theme: Hash[color_name, rgb]
+
+    def color: (color_name name) -> rgb?
 
     def resize: (columns: Integer, rows: Integer) -> void
     def initialize: (?Grid grid, ?command_limit: Integer, ?on_command: ^(Command) -> untyped) ?{ (String) -> void } -> void
