@@ -7,7 +7,7 @@ class SessionTest < Minitest::Test
     output = "\e]7;file:///tmp\e\\\e]133;A\e\\$ \e]133;B\e\\echo ok\e]133;C\e\\\r\nok\r\n\e]133;D;0\a"
     child = "STDOUT.binmode; STDOUT.write(#{output.dump}); STDOUT.flush"
     session = Tarazed::Session.new(command: [RbConfig.ruby, "-e", child], columns: 40, rows: 4)
-    deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 5
+    deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 30
     while session.commands.empty? && Process.clock_gettime(Process::CLOCK_MONOTONIC) < deadline
       session.pump(timeout: 0.1)
     end

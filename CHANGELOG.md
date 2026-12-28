@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Wait for output on Windows as long as `read(timeout:)` and `pump(timeout:)` ask. They returned at once, so a loop
+  around them kept a processor busy.
+
 ## 0.2.9 - 2026-12-28
 
 - Lay wrapped lines out again when the width changes, in the scrollback too. A narrower terminal used to cut the end

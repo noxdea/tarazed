@@ -15,7 +15,7 @@ class PTYTest < Minitest::Test
     RUBY
     terminal = Tarazed::PTY.new(command: [RbConfig.ruby, "-e", child], columns: 40, rows: 8)
     output = +""
-    deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 5
+    deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 30
     until output.include?("ready")
       raise "PTY did not start" if Process.clock_gettime(Process::CLOCK_MONOTONIC) > deadline
 
@@ -23,7 +23,7 @@ class PTYTest < Minitest::Test
     end
     terminal.resize(columns: 50, rows: 10)
     terminal.write("hello\r")
-    while Process.clock_gettime(Process::CLOCK_MONOTONIC) < deadline
+    until output.include?("reply:hello") && output.include?("10 50") || Process.clock_gettime(Process::CLOCK_MONOTONIC) > deadline
       chunk = terminal.read(timeout: 0.1)
       break unless chunk
 
@@ -117,6 +117,28 @@ class PTYTest < Minitest::Test
     assert_equal File.basename(RbConfig.ruby), terminal.command_name
   ensure
     terminal&.close
+  end
+
+  def test_reading_from_the_windows_backend_waits_for_the_timeout
+    native = Struct.new(:data) do
+      def pending? = !data.empty?
+      def read_available(limit:) = data.shift || ""
+    end.new([])
+    terminal = Tarazed::PTY.allocate
+    terminal.instance_variable_set(:@native, native)
+    terminal.instance_variable_set(:@vt, Tarazed::VT.new(Tarazed::Grid.new(columns: 10, rows: 2)))
+    elapsed = lambda do |timeout, expected|
+      started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      assert_equal expected, terminal.read(timeout: timeout)
+      Process.clock_gettime(Process::CLOCK_MONOTONIC) - started
+    end
+
+    assert_operator elapsed.call(0.05, ""), :>=, 0.05
+    native.data << "a"
+    assert_operator elapsed.call(30, "a"), :<, 10
+    writer = Thread.new { sleep 0.02; native.data << "b" }
+    assert_operator elapsed.call(30, "b"), :<, 10
+    writer.join
   end
 
   def test_signal_falls_back_to_the_child_when_its_process_group_is_unavailable

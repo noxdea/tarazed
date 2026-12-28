@@ -61,6 +61,8 @@ module Tarazed
       end
       return nil if @eof
       if @native
+        wait_until = Process.clock_gettime(Process::CLOCK_MONOTONIC) + timeout
+        sleep 0.005 until @native.pending? || Process.clock_gettime(Process::CLOCK_MONOTONIC) >= wait_until
         data = @native.read_available(limit: max_bytes)
         data ? vt.feed(data) : @eof = true
         return data
