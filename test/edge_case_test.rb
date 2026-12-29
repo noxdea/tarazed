@@ -104,7 +104,7 @@ class EdgeCaseTest < Minitest::Test
   def test_wide_characters_in_narrow_places
     assert_screen("日\n本", "日本", columns: 1, rows: 2)
     vt = terminal("a日\e[2G\u0301")
-    assert_equal ["a\u0301日", 2], [vt.grid.lines[0], vt.grid[0, 1].width]
+    assert_equal ["a\u0301日", [1, 2, 0]], [vt.grid.lines[0], 3.times.map { |column| vt.grid[0, column].width }]
     vt = terminal("⸻\u0301x")
     assert_equal [2, "x"], [vt.grid[0, 0].width, vt.grid[0, 2].text]
     assert_screen("", "日本\e[2G\e[2'~")

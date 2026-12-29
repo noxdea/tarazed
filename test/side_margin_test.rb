@@ -83,5 +83,11 @@ class SideMarginTest < Minitest::Test
     lines = grid.lines
     vt.resize(columns: 12, rows: 4)
     assert_equal lines, grid.lines
+
+    vt = Tarazed::VT.new(Tarazed::Grid.new(columns: 6, rows: 4))
+    vt.feed("0123456789abcdefgh\e[?69h\e[3;4s\e[S\e[?69l")
+    lines = vt.grid.lines
+    vt.resize(columns: 12, rows: 4)
+    assert_equal lines, vt.grid.lines
   end
 end

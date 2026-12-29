@@ -138,12 +138,24 @@ class ReflowTest < Minitest::Test
     grid, vt = terminal(4, 3, "aaaabbbb\r\n\r\n\e[2;1H\e[J")
     vt.resize(columns: 2, rows: 3)
     assert_equal [%w[aa aa], ["bb", "bb", ""]], [grid.scrollback.map { |row| row.map(&:text).join }, grid.lines]
+    # Here it is the second row of a line.
+    grid, vt = terminal(4, 3, "aabbccdd\r\ne\r\nf\e[H")
+    vt.resize(columns: 2, rows: 3)
+    assert_equal [%w[aa bb], %w[cc dd e]], [grid.scrollback.map { |row| row.map(&:text).join }, grid.lines]
   end
 
   def test_a_prompt_that_is_cut_keeps_the_cursor_on_the_screen
-    grid, vt = terminal(10, 3, "\e]133;A\a$ \e]133;B\atyped")
-    vt.resize(columns: 4, rows: 3)
-    assert_equal [3, 0], [grid.cursor_x, grid.cursor_y]
+    [4, 7].each do |columns|
+      grid, vt = terminal(10, 3, "\e]133;A\a$ \e]133;B\atyped")
+      vt.resize(columns: columns, rows: 3)
+      assert_equal [columns - 1, 0, false], [grid.cursor_x, grid.cursor_y, grid.wrap_pending?]
+    end
+  end
+
+  def test_a_history_that_begins_with_a_line_just_too_long
+    grid, vt = terminal(4, 2, "abcdef\r\n" + "x\r\n" * 10_000, scrollback: 20_000)
+    vt.resize(columns: 6, rows: 2)
+    assert_equal ["abcdef", "x"], grid.scrollback.first(2).map { |row| row.map(&:text).join.rstrip }
   end
 
   def test_only_the_end_of_a_very_long_history_is_laid_out_but_no_line_is_torn
