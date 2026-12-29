@@ -38,7 +38,7 @@ class EdgeCaseTest < Minitest::Test
   end
 
   def test_strings_end_only_where_they_should
-    ["Ü", "ߜ", "ࠜ", "〜", "＜", "😜", "\u{10031c}", "a\u009cb", "C:\\dir"].each do |title|
+    ["Ü", "ߜ", "ࠜ", "〜", "俜", "＜", "😜", "\u{10031c}", "a\u009cb", "C:\\dir"].each do |title|
       ["\a", "\e\\", "\x9c".b].each do |finish|
         vt = terminal("\e]0;#{title}".b + finish + "x")
         assert_equal [title, "x"], [vt.title, vt.grid.lines[0]], [title, finish].inspect
@@ -59,6 +59,15 @@ class EdgeCaseTest < Minitest::Test
     {"\e[?69h\e[3;s" => [2, 9], "\e[?69h\e[;5s" => [0, 4], "\e[?69h\e[2;99s" => [1, 9]}.each { |input, margins| assert_equal margins, terminal(input).grid.then { |grid| [grid.scroll_left, grid.scroll_right] } }
   end
 
+  def test_a_color_without_its_value_takes_nothing_from_the_next_parameters
+    cell = terminal("\e[38:5;5;1mx").grid[0, 0]
+    assert_equal [nil, {blink: true, bold: true}], [cell.foreground, cell.attributes]
+  end
+
+  def test_the_mouse_reports_a_release_without_its_button
+    assert_equal ["\e[M#!!", "\e[M/!!"], [{}, {alt: true, shift: true}].map { |keys| terminal("\e[?1000h").mouse(button: :left, column: 0, row: 0, action: :release, **keys) }
+  end
+
   def test_modes_after_a_reset
     report = ->(input, modes) { replies(input + modes.map { |mode| "\e[#{mode}$p" }.join).scan(/;(\d)\$y/).flatten.map(&:to_i) }
     assert_equal [2, 2, 1, 1, 2], report.call("\e[4h\e[?1h\e[?7l\e[?25l\e[?69h\e[!p", %w[4 ?1 ?7 ?25 ?69])
@@ -67,7 +76,7 @@ class EdgeCaseTest < Minitest::Test
       assert_equal modes.map { |mode| mode == second ? 1 : 2 }, report.call("\e[?#{first}h\e[?#{second}h", modes.map { |mode| "?#{mode}" })
       assert_equal modes.map { |mode| mode == first ? 1 : 2 }, report.call("\e[?#{first}h\e[?#{second}l", modes.map { |mode| "?#{mode}" })
     end
-    {"\e)0\x0e\ecq" => "q", "\e(0\e7\ec\e8q" => "q", "\x0e\ec\e(0q" => "─", "\x0e\e[!p\e(0q" => "─", "\e8\e(0q" => "─"}.each { |input, text| assert_screen(text, input) }
+    {"\e(0\ecq" => "q", "\e)0\x0e\ecq" => "q", "\e(0\e7\ec\e8q" => "q", "\x0e\ec\e(0q" => "─", "\x0e\e[!p\e(0q" => "─", "\e8\e(0q" => "─"}.each { |input, text| assert_screen(text, input) }
     assert_equal "now", terminal("\e]0;old\a\e[22t\ec\e]0;now\a\e[23t").title
     assert_equal [1], report.call("\e[?1000l\e[?1000s\ec\e[?1000h\e[?1000r", ["?1000"])
     assert_equal "\e[?0u", replies("\e[?1049h\e[?u")
@@ -86,6 +95,7 @@ class EdgeCaseTest < Minitest::Test
     vt.theme = {foreground: [0, 0, 0]}
     ["\e]4;x;#ffffff\a", "\e]4;5\a", "\e]4;256;#ffffff\a", "\e]104;x\a"].each { |input| vt.feed(input) }
     assert_equal "\e]4;0;rgb:0101/0202/0303\e\\", ask.call(vt, "\e]4;0;?\a")
+    assert_equal "\e]4;0;rgb:abab/dede/0101\e\\", ask.call(vt, "\e]4;0;#abcdef012;0;?\a")
     vt.feed("\e]10;#111111;#222222;#333333\a")
     colors = [10, 11, 12].map { |code| ask.call(vt, "\e]#{code};?\a") }
     assert_equal [10, 11, 12].zip(%w[1111 2222 3333]).map { |code, part| "\e]#{code};rgb:#{part}/#{part}/#{part}\e\\" }, colors
@@ -99,6 +109,14 @@ class EdgeCaseTest < Minitest::Test
     assert_equal [2, "x"], [vt.grid[0, 0].width, vt.grid[0, 2].text]
     assert_screen("", "日本\e[2G\e[2'~")
     assert_screen("", "日本\e[?69h\e[1;3s\e[1G\e[2'}", columns: 4)
+  end
+
+  def test_the_width_of_characters
+    assert_equal [1, 1, 1, 2, 0], ["a", " ", "~", "日", "\u0301"].map { |char| Tarazed::Grid.width(char) }
+    ["日", "日本"].each { |text| assert_equal [2, 0], terminal(text).grid.cells[0].first(2).map(&:width) }
+    assert_screen("xyabc", "abc\r\e[4hxy")
+    # A character that becomes wide moves to the next row with the mark that widened it.
+    assert_screen("a\n☁️", "a☁\ufe0f", columns: 2)
   end
 
   def test_text_continues_on_the_next_row_only_until_it_is_changed
@@ -126,6 +144,28 @@ class EdgeCaseTest < Minitest::Test
     assert_equal [0, 1], vt.grid.damage_rows
     assert_equal 4, terminal("a\e[99S").grid.scrollback.length
     assert_equal [0, 0], cursor(terminal("\e[2;2H\e[?47h\e[H\e[?47l"))
+  end
+
+  def test_scrolling_between_narrow_side_margins
+    text = "0123456789\r\nabcdefghij"
+    assert_screen("0bcdefghij\na", "#{text}\e[?69h\e[2;10s\e[S")
+    assert_screen("01cdefghij\nab", "#{text}\e[?69h\e[3;10s\e[S")
+    vt = terminal("zz\r\nabcdefghij\e[2;4r\e[?69h\e[1;3s\e[S", columns: 4)
+    assert_equal "efgd\nij h", vt.grid.selection([0, 1], [4, 2])
+    # The rows above and below the margins do not take part, however long the text is.
+    assert_equal ["0123", "wxyz", "ABCD", ""], terminal("\e[2;3r#{[*"0".."9", *"a".."z", *"A".."D"].join}", columns: 4, scrollback: 0).grid.lines
+  end
+
+  def test_a_new_row_changes_the_row_that_the_cursor_left
+    vt = terminal("a")
+    vt.grid.clear_damage
+    assert_equal [0, 1], vt.feed("\n").grid.damage_rows
+  end
+
+  def test_tab_stops_outside_the_screen_are_forgotten
+    vt = terminal("\e[6G\eH\r")
+    [5, 10].each { |columns| vt.resize(columns: columns, rows: 4) }
+    assert_equal [8, 0], cursor(vt.feed("\t"))
   end
 
   def test_a_new_height_keeps_the_text_and_the_place
@@ -224,6 +264,35 @@ class EdgeCaseTest < Minitest::Test
     row.each { |entry| entry.text << "b" }
     row.clear
     assert_equal %w[a a], scrollback[0].map(&:text)
+  end
+
+  def test_closing_lets_the_program_finish_and_ends_the_reader
+    skip("uses a Unix signal") if Gem.win_platform?
+    env = {"RUBYOPT" => nil, "BUNDLER_SETUP" => nil}
+    before = Thread.list
+    code = 'trap("HUP") { sleep 0.2; exit!(3) }; puts 1; $stdout.flush; sleep 0.05; puts 2; $stdout.flush; sleep'
+    pty = Tarazed::PTY.new(command: [RbConfig.ruby, "--disable-gems", "-e", code], env: env, queue_limit_bytes: 1)
+    500.times { pty.pending? ? break : sleep(0.01) }
+    sleep 0.1
+    pty.close
+    assert_equal 3, pty.status.exitstatus
+    100.times { (Thread.list - before).empty? ? break : sleep(0.01) }
+    assert_empty Thread.list - before
+  end
+
+  def test_a_program_waits_while_its_output_is_not_read
+    skip("uses a Unix terminal") if Gem.win_platform?
+    Dir.mktmpdir do |directory|
+      done = File.join(directory, "done")
+      code = '$stdout.write("x" * 1_000_000); $stdout.flush; File.write(ARGV[0], "")'
+      pty = Tarazed::PTY.new(command: [RbConfig.ruby, "--disable-gems", "-e", code, done], env: {"RUBYOPT" => nil, "BUNDLER_SETUP" => nil}, queue_limit_bytes: 1_000)
+      500.times { pty.pending? ? break : sleep(0.01) }
+      sleep 0.2
+      refute_path_exists done
+      nil while pty.read(timeout: 5)
+      assert_path_exists done
+      pty.close
+    end
   end
 
   def test_programs
