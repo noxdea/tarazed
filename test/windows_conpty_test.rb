@@ -6,7 +6,8 @@ require_relative "../lib/tarazed/windows/conpty"
 class WindowsConPTYTest < Minitest::Test
   class Kernel
     attr_reader :calls, :closed_handles, :written, :attribute_console, :command_line, :environment, :startup_attribute,
-      :startup_flags, :close_started, :resize_started
+      :startup_flags, :close_started, :resize_started, :directory, :sizes
+    attr_accessor :console_result, :write_limit
 
     def initialize(output: ["\e[31mok".b], create_process: true, exit_code: 259, exit_code_success: true,
       close_release: nil, resize_release: nil, wait_timeouts: 1)
@@ -20,6 +21,7 @@ class WindowsConPTYTest < Minitest::Test
       @resize_release, @wait_timeouts = resize_release, wait_timeouts
       @process_exited << true unless exit_code == 259
       @next_handle = 10
+      @sizes, @console_result, @write_limit = [], 0, 65_536
     end
 
     def exit!(code = 0)
@@ -42,7 +44,8 @@ class WindowsConPTYTest < Minitest::Test
         1
       when :CreatePseudoConsole
         arguments[4].replace([50].pack("J"))
-        0
+        @sizes << arguments[0]
+        console_result
       when :InitializeProcThreadAttributeList
         arguments[3].replace([64].pack("J")) if arguments[0] == 0
         arguments[0] == 0 ? 0 : 1
@@ -52,6 +55,7 @@ class WindowsConPTYTest < Minitest::Test
       when :CreateProcessW
         @command_line = decode(arguments[1])
         @environment = decode(arguments[6]) unless arguments[6] == 0
+        @directory = decode(arguments[7]) unless arguments[7] == 0
         @startup_flags = arguments[8].byteslice(60, 4).unpack1("I")
         @startup_attribute = arguments[8].byteslice(104, 8).unpack1("J")
         arguments[9].replace([90, 91, 1_234, 2].pack("JJII"))
@@ -70,8 +74,9 @@ class WindowsConPTYTest < Minitest::Test
         arguments[3].replace([bytes.bytesize].pack("I"))
         1
       when :WriteFile
-        @written << arguments[1]
-        arguments[3].replace([arguments[2]].pack("I"))
+        count = [arguments[2], write_limit].min
+        @written << arguments[1].byteslice(0, count)
+        arguments[3].replace([count].pack("I"))
         1
       when :GetExitCodeProcess
         arguments[1].replace([@exit_code].pack("I"))
@@ -85,6 +90,7 @@ class WindowsConPTYTest < Minitest::Test
           0
         end
       when :ResizePseudoConsole
+        @sizes << arguments[1]
         @resize_started << true
         @resize_release&.pop
         0
@@ -329,6 +335,86 @@ class WindowsConPTYTest < Minitest::Test
     assert_equal '"a b"', quote.call("a b")
     assert_equal '"a\\\\\\"b"', quote.call('a\\"b')
     assert_equal '"a b\\\\"', quote.call("a b\\")
+  end
+
+  def test_facade_names_the_program_and_passes_windows_output_on
+    {"cmd.exe /c dir" => "cmd.exe", "  C:\\Windows\\System32\\cmd.exe" => "cmd.exe", ["C:\\a b\\x.exe", "y"] => "x.exe", "" => ""}.each do |command, name|
+      backend = Backend.new
+      Gem.stub(:win_platform?, true) do
+        Tarazed::Windows::ConPTY.stub(:new, backend) do
+          terminal = Tarazed::PTY.new(command: command)
+          assert_equal name, terminal.command_name
+          assert_equal [true, "\e[32mready", true, nil, nil], [terminal.pending?, terminal.read, terminal.pending?, terminal.read, terminal.read]
+          assert_same terminal, terminal.resize(columns: 80, rows: 24)
+          assert_equal [[80, 24]], backend.resizes
+          terminal.resize(columns: 80, rows: 24)
+          assert_equal 1, backend.resizes.length
+          assert_equal [false, nil], [terminal.busy?, terminal.foreground_process_name]
+        end
+      end
+    end
+  end
+
+  def test_native_boundary_sizes_directory_and_environment
+    kernel = Kernel.new
+    terminal = Tarazed::Windows::ConPTY.new(command: "cmd.exe", columns: 80, rows: 24, cwd: "sub", env: {A_SYMBOL: 5, "PATH" => nil}, kernel: kernel)
+    terminal.resize(32_767, 1)
+    assert_equal [[80, 24], [32_767, 1]], kernel.sizes.map { |size| [size].pack("l").unpack("s2") }
+    [[0, 1], [1, 0], [32_768, 1], [1, 32_768], [1.0, 1], [1, 1.0]].each { |columns, rows| assert_raises(ArgumentError) { terminal.resize(columns, rows) } }
+    assert_equal File.expand_path("sub"), kernel.directory
+    entries = kernel.environment.split("\0")
+    assert_includes entries, "A_SYMBOL=5"
+    assert(entries.none? { |entry| entry.start_with?("PATH=") })
+    assert_equal entries.sort_by { |entry| entry[/[^=]*/].downcase }, entries
+    assert kernel.environment.end_with?("\0")
+  ensure
+    terminal&.close
+  end
+
+  def test_native_boundary_defaults
+    kernel = Kernel.new
+    terminal = Tarazed::Windows::ConPTY.new(kernel: kernel)
+    assert_equal [ENV.fetch("COMSPEC", "cmd.exe"), nil, nil], [kernel.command_line, kernel.environment, kernel.directory]
+    ["", []].each { |command| assert_raises(ArgumentError) { Tarazed::Windows::ConPTY.new(command: command, kernel: Kernel.new) } }
+  ensure
+    terminal&.close
+  end
+
+  def test_native_boundary_reads_and_writes
+    kernel = Kernel.new
+    terminal = Tarazed::Windows::ConPTY.new(command: "cmd.exe", kernel: kernel)
+    terminal.instance_variable_get(:@reader).join
+    [0, -1, 1.5, nil].each { |limit| assert_raises(ArgumentError) { terminal.read_available(limit: limit) } }
+    assert terminal.pending?
+    assert_equal "\e", terminal.read_available(limit: 1)
+    assert terminal.pending?
+    terminal.read_available
+    refute terminal.pending?
+
+    kernel.write_limit = 2
+    assert_equal [5, "abcde"], [terminal.write("abcde"), kernel.written]
+    kernel.write_limit = 0
+    assert_raises(IOError) { terminal.write("x") }
+    terminal.close
+    kernel.write_limit = 9
+    assert_raises(IOError) { terminal.write("x") }
+    assert_equal "abcde", kernel.written
+  ensure
+    terminal&.close
+  end
+
+  def test_a_console_that_cannot_be_created
+    kernel = Kernel.new
+    kernel.console_result = -2_147_024_809
+    error = assert_raises(Tarazed::Error) { Tarazed::Windows::ConPTY.new(command: "cmd.exe", kernel: kernel) }
+    assert_equal "ConPTY failure 0x80070057", error.message
+    assert_equal [10, 11, 12, 13], kernel.closed_handles.sort
+    kernel = Kernel.new
+    kernel.console_result = 1
+    terminal = Tarazed::Windows::ConPTY.new(command: "cmd.exe", kernel: kernel)
+    assert terminal.alive?
+  ensure
+    terminal&.close
   end
 
   private

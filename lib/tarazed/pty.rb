@@ -5,6 +5,10 @@ require "shellwords"
 
 module Tarazed
   class PTY
+    # Ruby has no tcgetpgrp. Linux has its own number for the request, and the BSDs and macOS share one.
+    TIOCGPGRP = RUBY_PLATFORM.include?("linux") ? 0x540f : 0x40047477
+    private_constant :TIOCGPGRP
+
     attr_reader :reader, :writer, :pid, :grid, :vt, :initial_cwd, :command_name
 
     def initialize(command: ENV.fetch("SHELL", "/bin/sh"), cwd: Dir.pwd, columns: 80, rows: 24, env: {},
@@ -115,8 +119,8 @@ module Tarazed
     end
 
     def busy?
-      !@native && alive? && reader.tcgetpgrp != pid
-    rescue IOError, SystemCallError, NoMethodError
+      !@native && alive? && foreground_group != pid
+    rescue IOError, SystemCallError
       false
     end
 
@@ -124,14 +128,14 @@ module Tarazed
       return @foreground_name if @foreground_checked && now - @foreground_checked < 1
 
       @foreground_checked = now
-      group = reader.tcgetpgrp unless @native
+      group = foreground_group unless @native
       value = if group && group != pid && File.file?("/proc/#{group}/comm")
         File.read("/proc/#{group}/comm")
       elsif group && group != pid
         IO.popen(["ps", "-o", "comm=", "-p", group.to_s], &:read)
       end
       @foreground_name = value&.strip&.then { |name| File.basename(name) unless name.empty? }
-    rescue IOError, SystemCallError, NoMethodError
+    rescue IOError, SystemCallError
       @foreground_name = nil
     end
 
@@ -190,6 +194,13 @@ module Tarazed
     end
 
     private
+
+    def foreground_group
+      group = [0].pack("i")
+      reader.ioctl(TIOCGPGRP, group)
+      # Zero means that no program has the terminal.
+      group.unpack1("i").nonzero? || pid
+    end
 
     # A child can ask a question and exit before the answer is written. Its remaining output still counts.
     def reply(bytes)

@@ -155,4 +155,124 @@ class PTYTest < Minitest::Test
     assert_equal 1, Process.stub(:kill, killer) { terminal.signal }
     assert_equal [-123, 123], targets
   end
+
+  # Without the options that Bundler sets, which can print warnings.
+  def spawn_ruby(child, env: {}, **options)
+    skip "uses a POSIX child command" if Gem.win_platform?
+
+    @terminal = Tarazed::PTY.new(command: [RbConfig.ruby, "-e", child], env: {"RUBYOPT" => nil, "BUNDLER_SETUP" => nil}.merge(env), **options)
+  end
+
+  def teardown = @terminal&.close
+
+  # Reads until the condition holds, and returns the pieces.
+  def read_until(timeout: 0.05, **options)
+    deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 30
+    pieces = []
+    until yield(pieces)
+      raise "missing in #{pieces.inspect}" if Process.clock_gettime(Process::CLOCK_MONOTONIC) > deadline
+
+      pieces << @terminal.read(timeout: timeout, **options)
+    end
+    pieces
+  end
+
+  def test_the_child_starts_with_the_size_the_directory_and_the_environment
+    skip "uses a POSIX child command" if Gem.win_platform?
+
+    Dir.mktmpdir do |directory|
+      child = 'require "io/console"; puts [STDOUT.winsize, Dir.pwd, ENV["TERM"], ENV["COLORTERM"], ENV["X"]].inspect'
+      spawn_ruby(child, columns: 30, rows: 7, cwd: directory, env: {"X" => "y", "TERM" => "dumb"})
+      output = read_until { |pieces| pieces.last.nil? && !pieces.empty? }.join
+      assert_equal [[7, 30], File.realpath(directory), "dumb", "truecolor", "y"].inspect, output.strip
+      assert_equal [directory, File.basename(RbConfig.ruby)], [@terminal.initial_cwd, @terminal.command_name]
+    end
+    assert_raises(ArgumentError) { Tarazed::PTY.new(command: "") }
+    assert_raises(ArgumentError) { Tarazed::PTY.new(command: []) }
+  end
+
+  def test_output_comes_in_pieces_and_ends_once
+    spawn_ruby('STDOUT.write("0123456789" * 5_000); STDOUT.flush; STDIN.gets')
+    pieces = read_until(max_bytes: 700) { |list| list.join.length == 50_000 }
+    assert_equal [700, "0123456789" * 5_000, Encoding::BINARY], [pieces.map(&:bytesize).max, pieces.join, pieces.first.encoding]
+    assert_equal ["", false, true], [@terminal.read, @terminal.pending?, @terminal.alive?]
+    @terminal.write("\r")
+    read_until { |list| !list.empty? && list.last.nil? }
+    assert_nil @terminal.read
+    read_until { !@terminal.alive? }
+    assert_equal [0, @terminal.pid], [@terminal.status.exitstatus, @terminal.status.pid]
+  end
+
+  def test_a_read_can_wait_and_give_up
+    spawn_ruby('STDIN.gets; STDOUT.write("x"); STDIN.gets')
+    clock = -> { Process.clock_gettime(Process::CLOCK_MONOTONIC) }
+    started = clock.call
+    assert_equal "", @terminal.read(timeout: 0.1)
+    assert_operator clock.call - started, :>=, 0.09
+    @terminal.write("\n")
+    sleep 0.01 until @terminal.pending?
+    assert_equal ["", true], [@terminal.read(max_seconds: 0), @terminal.pending?]
+    started = clock.call
+    assert_includes @terminal.read(timeout: 60), "x"
+    assert_operator clock.call - started, :<, 30
+  end
+
+  # A shell that has shown its prompt.
+  def shell
+    skip "uses a POSIX shell" if Gem.win_platform?
+
+    @terminal = Tarazed::PTY.new(command: ["/bin/sh", "-i"], env: {"ENV" => "", "PS1" => "prompt "})
+    read_until { @terminal.grid.text.include?("prompt") }
+  end
+
+  def test_a_shell_is_busy_while_it_runs_a_program
+    shell
+    refute @terminal.busy?
+    @terminal.write("sleep 30\r")
+    read_until { @terminal.busy? }
+    @terminal.write("\x03")
+    read_until { !@terminal.busy? }
+  end
+
+  def test_the_name_of_the_foreground_program
+    shell
+    assert_nil @terminal.foreground_process_name(now: 0)
+    @terminal.write("sleep 30\r")
+    # A process that has just started can still have the name of the shell.
+    now = 0
+    read_until { @terminal.foreground_process_name(now: now += 2) == "sleep" }
+    @terminal.write("\x03")
+    read_until { !@terminal.busy? }
+    assert_equal ["sleep", nil], [@terminal.foreground_process_name(now: now + 0.9), @terminal.foreground_process_name(now: now + 1)]
+  end
+
+  def test_closing_ends_a_child_that_ignores_the_hangup
+    spawn_ruby('trap("HUP", "IGNORE"); STDOUT.write("ready"); STDOUT.flush; sleep 60')
+    read_until { |list| list.join.include?("ready") }
+    assert_same @terminal, @terminal.close
+    assert_equal [false, true, Signal.list["KILL"]], [@terminal.alive?, @terminal.status.signaled?, @terminal.status.termsig]
+    assert_equal [nil, true, true], [@terminal.read, @terminal.reader.closed?, @terminal.writer.closed?]
+    assert_same @terminal, @terminal.close
+    refute @terminal.busy?
+  end
+
+  def test_closing_does_not_wait_for_unread_output
+    spawn_ruby('loop { STDOUT.write("x" * 4_096) }', queue_limit_bytes: 10_000)
+    read_until { |list| list.join.length > 4_096 }
+    started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    @terminal.close
+    assert_operator Process.clock_gettime(Process::CLOCK_MONOTONIC) - started, :<, 10
+    assert_equal Signal.list["HUP"], @terminal.status.termsig
+    assert_nil @terminal.read
+  end
+
+  def test_signals_reach_the_child
+    spawn_ruby('trap("INT") { STDOUT.write("interrupted"); STDOUT.flush }; STDOUT.write("ready"); STDOUT.flush; loop { sleep 1 }')
+    read_until { |list| list.join.include?("ready") }
+    @terminal.signal
+    read_until { |list| list.join.include?("interrupted") }
+    @terminal.signal("TERM")
+    read_until { !@terminal.alive? }
+    refute @terminal.signal
+  end
 end

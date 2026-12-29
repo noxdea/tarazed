@@ -2,8 +2,14 @@
 
 ## Unreleased
 
+- Tell whether a program runs in the shell with `PTY#busy?`, and which one with `PTY#foreground_process_name`, on Linux
+  and macOS. They always returned `false` and `nil`, because Ruby has no `tcgetpgrp`.
 - Wait for output on Windows as long as `read(timeout:)` and `pump(timeout:)` ask. They returned at once, so a loop
   around them kept a processor busy.
+- Keep wide characters next to a side margin, or under the cursor, when text between the margins scrolls or columns are
+  inserted or deleted. Only a character that the margin cuts goes away.
+- Without a scrollback, print a long text at the top of an empty screen as elsewhere when the program set scroll
+  margins or turned off automatic wrapping. It skipped the start of the text.
 
 ## 0.2.9 - 2026-12-28
 

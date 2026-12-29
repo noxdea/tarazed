@@ -581,8 +581,8 @@ module Tarazed
     # Moves the text between the side margins up by count rows, or down when it is negative.
     def shift_rows(top, count)
       parts = (top..scroll_bottom).map do |row|
-        clear_wide(row, scroll_left)
-        clear_wide(row, scroll_right + 1)
+        cut_wide(row, scroll_left)
+        cut_wide(row, scroll_right + 1)
         cells[row][scroll_left..scroll_right]
       end
       parts = shifted(parts, count) { Array.new(scroll_right - scroll_left + 1, blank) }
@@ -600,8 +600,8 @@ module Tarazed
 
       lines.each do |line|
         row = cells[line]
-        clear_wide(line, first)
-        clear_wide(line, scroll_right + 1)
+        cut_wide(line, first)
+        cut_wide(line, scroll_right + 1)
         part = shifted(row[first..scroll_right], count) { blank }
         row[first, part.length] = part
         normalize_row(row)
@@ -623,8 +623,9 @@ module Tarazed
     end
 
     def pristine_default_screen?
-      cursor_x.zero? && cursor_y.zero? && !@wrap_pending && !alternate? && !side_margins? && foreground.nil? && background.nil? &&
-        hyperlink.nil? && attributes.empty? && cells.all? { |row| row.all? { |cell| cell.text == " " && cell.width == 1 } }
+      cursor_x.zero? && cursor_y.zero? && !@wrap_pending && !alternate? && autowrap && scroll_bottom - scroll_top + 1 == rows &&
+        !side_margins? && foreground.nil? && background.nil? && hyperlink.nil? && attributes.empty? &&
+        cells.all? { |row| row.all? { |cell| cell == DEFAULT_CELL } }
     end
 
     # Without a scrollback, only the rows that stay on screen need cells.
@@ -757,6 +758,11 @@ module Tarazed
       cell = cells[row][column]
       cells[row][column - 1] = blank if cell.width.zero? && column.positive?
       cells[row][column + 1] = blank if cell.width == 2 && column + 1 < columns
+    end
+
+    # Removes the wide character that an edge in front of the column cuts.
+    def cut_wide(row, column)
+      cells[row][column - 1, 2] = [blank, blank] if cells[row][column]&.width&.zero?
     end
 
     def normalize_row(row)

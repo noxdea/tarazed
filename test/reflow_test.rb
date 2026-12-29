@@ -70,4 +70,46 @@ class ReflowTest < Minitest::Test
     assert_operator grid.scrollback.total - grid.scrollback.length, :>=, first
     assert(grid.scrollback.all?(&:frozen?))
   end
+
+  def test_the_cursor_and_the_end_of_a_line_stay_together
+    [1, 2, 3, 4, 5, 6, 7, 11].permutation(2) do |first, last|
+      ["12345", "123456", "日本語", "a日本語b", "12", "", "\e[4m  \e[m", "ab\e[1;1H", "abcdef\e[1;2H"].each do |text|
+        next if [first, last].min == 1 && text.include?("日")
+
+        grid, vt = terminal(first, 9, text)
+        before = grid.selection([0, 0], [grid.columns, 8]).rstrip
+        vt.resize(columns: last, rows: 9)
+        assert_equal before, grid.selection([0, 0], [last, 8]).rstrip, [first, last, text].inspect
+        fresh, = terminal(last, 9, text)
+        assert_equal content(fresh), content(grid), [first, last, text].inspect unless text.include?("H")
+      end
+    end
+  end
+
+  def test_the_cursor_behind_the_text_stays_on_the_screen
+    grid, vt = terminal(10, 4, "ab\e[1;9H")
+    vt.resize(columns: 4, rows: 4)
+    vt.feed("x")
+    assert_equal ["ab", "", "x", ""], grid.lines
+  end
+
+  def test_wide_characters_wrap_as_a_whole
+    grid, vt = terminal(8, 6, "a日本語b")
+    {4 => ["a日", "本語", "b"], 3 => ["a日", "本", "語b"], 2 => ["a", "日", "本", "語", "b"], 5 => ["a日本", "語b"], 7 => ["a日本語", "b"], 9 => ["a日本語b"]}.each do |columns, lines|
+      vt.resize(columns: columns, rows: 6)
+      assert_equal lines, grid.lines.first(lines.length), columns
+      assert_empty grid.lines.drop(lines.length).join
+    end
+  end
+
+  def test_rows_that_a_full_screen_had_come_back
+    grid, vt = terminal(4, 3, "1234567890abcdefghij")
+    vt.resize(columns: 10, rows: 3)
+    assert_equal [["1234567890", "abcdefghij", ""], 0], [grid.lines, grid.scrollback.length]
+    grid, vt = terminal(10, 3, "one\r\ntwo\r\nthree\r\nfour\r\nfive")
+    vt.resize(columns: 12, rows: 5)
+    assert_equal ["three", "four", "five", "", ""], grid.lines
+    vt.resize(columns: 10, rows: 2)
+    assert_equal ["four", "five"], grid.lines
+  end
 end
