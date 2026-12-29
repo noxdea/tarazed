@@ -256,6 +256,20 @@ class EdgeCaseTest < Minitest::Test
     assert_equal "ls", vt.commands[0].input
   end
 
+  def test_the_input_of_a_command_leaves_out_the_text_below_it
+    vt = terminal("#{"x\r\n" * 20}status\e[H\e]133;A\a$ \e]133;B\als\e]133;C\a\e]133;D;0\a", scrollback: 2)
+    assert_equal "ls", vt.commands[0].input
+  end
+
+  def test_an_accent_does_not_reach_the_next_character
+    assert_equal ["a\u0301日", 1], terminal("a日\e[2G\u0301").then { |vt| [vt.grid.lines[0], vt.grid.cursor_x] }
+  end
+
+  def test_a_wide_character_on_a_screen_of_one_column
+    vt = terminal("日", columns: 1)
+    assert_equal ["日", 1, [1] * 4], [vt.grid.lines[0], vt.grid[0, 0].width, vt.grid.cells.map(&:length)]
+  end
+
   def test_the_scrollback_keeps_its_own_copy
     cell = Tarazed::Cell.new(text: +"a", width: 1, foreground: nil, background: nil, attributes: {})
     row = [cell, cell.dup.freeze]

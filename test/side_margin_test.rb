@@ -75,4 +75,13 @@ class SideMarginTest < Minitest::Test
     assert_equal ["\e[?69;2$y", "\e[?69;1$y", "\eP1$r3;5s\e\\"], @vt.replies
     assert_equal [0, 7], [@grid.scroll_left, @grid.scroll_right]
   end
+
+  def test_rows_that_were_moved_apart_are_no_longer_one_line
+    grid = Tarazed::Grid.new(columns: 6, rows: 4)
+    vt = Tarazed::VT.new(grid)
+    vt.feed("ab\r\n01234567\e[?69h\e[3;4s\e[1;3H\e[M\e[?69l")
+    lines = grid.lines
+    vt.resize(columns: 12, rows: 4)
+    assert_equal lines, grid.lines
+  end
 end

@@ -112,4 +112,50 @@ class ReflowTest < Minitest::Test
     vt.resize(columns: 10, rows: 2)
     assert_equal ["four", "five"], grid.lines
   end
+
+  def test_the_alternate_screen_changes_nothing_about_the_primary_one
+    [0, 3, 5, 6, 8, 11, 12, 15].product([3, 4, 5, 6, 7, 12]) do |length, columns|
+      direct, direct_vt = terminal(8, 4, "0123456789abcde"[0, length])
+      hidden, hidden_vt = terminal(8, 4, "0123456789abcde"[0, length] + "\e[?1049h")
+      [direct_vt, hidden_vt].each { |vt| vt.resize(columns: columns, rows: 4) }
+      hidden_vt.feed("\e[?1049l")
+      assert_equal content(direct), content(hidden), [length, columns].inspect
+      [direct_vt, hidden_vt].each { |vt| vt.feed("xy") }
+      assert_equal content(direct), content(hidden), [length, columns].inspect
+    end
+  end
+
+  def test_a_wrapped_line_whose_rest_was_erased
+    grid, vt = terminal(4, 3, "0123x\e[2K\e[A")
+    vt.resize(columns: 8, rows: 3)
+    assert_equal ["0123", "", ""], grid.lines
+    grid, vt = terminal(4, 3, "0123x\e[2K\r\n")
+    vt.resize(columns: 3, rows: 3)
+    assert_equal ["012", "3", ""], grid.lines
+  end
+
+  def test_the_first_row_of_the_screen_stays_the_first
+    grid, vt = terminal(4, 3, "aaaabbbb\r\n\r\n\e[2;1H\e[J")
+    vt.resize(columns: 2, rows: 3)
+    assert_equal [%w[aa aa], ["bb", "bb", ""]], [grid.scrollback.map { |row| row.map(&:text).join }, grid.lines]
+  end
+
+  def test_a_prompt_that_is_cut_keeps_the_cursor_on_the_screen
+    grid, vt = terminal(10, 3, "\e]133;A\a$ \e]133;B\atyped")
+    vt.resize(columns: 4, rows: 3)
+    assert_equal [3, 0], [grid.cursor_x, grid.cursor_y]
+  end
+
+  def test_only_the_end_of_a_very_long_history_is_laid_out_but_no_line_is_torn
+    long = "0123456789ab"
+    [-1, 0, 1, 2, 3].each do |cut| # the row of the long line at which the last 10,000 rows of the history begin
+      after = 10_000 - 3 + cut
+      grid, vt = terminal(4, 2, "a\r\n" * 5 + long + "\r\n" + "b\r\n" * after + "$ \r\n\e]133;A\a> ", scrollback: 20_000)
+      vt.feed("\e]133;B\a\e]133;C\a\e]133;D;0\a")
+      vt.resize(columns: 6, rows: 2)
+      rows = (grid.scrollback.to_a + grid.cells).map { |row| row.map(&:text).join.rstrip }
+      assert_equal cut < 3 ? %w[012345 6789ab] : %w[0123 4567 89ab], rows.grep(/\d/), cut
+      assert_equal ">", rows[vt.commands[0].prompt_row - grid.scrollback.total + grid.scrollback.length], cut
+    end
+  end
 end
