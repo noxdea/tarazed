@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.10 - 2026-12-30
 
 - Tell whether a program runs in the shell with `PTY#busy?`, and which one with `PTY#foreground_process_name`, on Linux
   and macOS. They always returned `false` and `nil`, because Ruby has no `tcgetpgrp`.
